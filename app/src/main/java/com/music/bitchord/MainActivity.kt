@@ -1088,6 +1088,8 @@ private fun BitChordApp(
     val qualityUpgradesInFlight by NerdStats.racingLossless.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val playlistsLoading by viewModel.playlistsLoading.collectAsStateWithLifecycle()
+    val pickerPlaylists by viewModel.pickerPlaylists.collectAsStateWithLifecycle()
+    val pickerLoading by viewModel.pickerLoading.collectAsStateWithLifecycle()
 
     // The Downloads page is a snapshot of the folder, taken when it was opened.
     // Saving a track or deleting one while it is on screen changes what belongs
@@ -5418,8 +5420,8 @@ private fun BitChordApp(
                 creatingPlaylist = false
             }
             PlaylistPickerSheet(
-                playlists = playlists,
-                loading = playlistsLoading,
+                playlists = pickerPlaylists,
+                loading = pickerLoading,
                 song = target,
                 startCreating = target == null,
                 onDismiss = dismiss,

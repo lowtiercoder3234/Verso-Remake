@@ -77,9 +77,9 @@ fun QueuePlaylistPicker(
             }
         }
     } else {
-        viewModel.playlists.collectAsState().value
+        viewModel.pickerPlaylists.collectAsState().value
     }
-    val loading = if (device) false else viewModel.playlistsLoading.collectAsState().value
+    val loading = if (device) false else viewModel.pickerLoading.collectAsState().value
 
     PlaylistPickerSheet(
         playlists = choices,

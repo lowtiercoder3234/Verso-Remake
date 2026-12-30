@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.first
 import kotlin.coroutines.cancellation.CancellationException
 import com.music.bitchord.data.model.SPOTIFY_MISSING_PREFIX
 import com.music.bitchord.data.model.SPOTIFY_PENDING_PREFIX
+import com.music.bitchord.data.spotify.LocalPlaylistStore
 import com.music.bitchord.data.spotify.SPOTIFY_PAGE_PREFIX
 import com.music.bitchord.data.spotify.SpotifyImporter
 import com.music.bitchord.data.spotify.SpotifyLibrary
@@ -976,6 +977,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _playlistsLoading = MutableStateFlow(false)
     val playlistsLoading: StateFlow<Boolean> = _playlistsLoading.asStateFlow()
 
+    /**
+     * What the add-to-playlist picker lists: the account's playlists when
+     * signed in, otherwise the ones kept on this device ([LocalPlaylistStore]),
+     * so playlists work without an account.
+     */
+    val pickerPlaylists: StateFlow<List<UserPlaylist>> = combine(
+        _signedIn, _playlists, LocalPlaylistStore.playlists,
+    ) { signedIn, account, local ->
+        if (signedIn) account else local.map { playlist ->
+            UserPlaylist(
+                playlistId = playlist.id,
+                title = playlist.title,
+                subtitle = getApplication<Application>().resources.getQuantityString(
+                    R.plurals.song_count_plural, playlist.songs.size, playlist.songs.size,
+                ),
+                thumbnailUrl = playlist.songs.firstNotNullOfOrNull { it.thumbnailUrl },
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Local playlists load instantly, so the picker never waits when signed out. */
+    val pickerLoading: StateFlow<Boolean> = combine(_signedIn, _playlistsLoading) { signedIn, loading ->
+        signedIn && loading
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     /** Re-fetched rather than cached for the session: playlists are edited here. */
     fun loadPlaylists() {
         if (!_signedIn.value || _playlistsLoading.value) return
@@ -1066,7 +1092,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         song: Song,
         onResult: (added: Int, alreadyThere: Int, failed: Int) -> Unit = { _, _, _ -> },
     ) {
-        if (!requireSignIn() || playlists.isEmpty()) return
+        if (!requireSignIn()) {
+            // Signed out: the picker lists device playlists, so add there.
+            if (playlists.isEmpty()) return
+            val outcomes = playlists.map { addToLocal(it.playlistId, song) }
+            onResult(
+                outcomes.count { it == AddOutcome.ADDED },
+                outcomes.count { it == AddOutcome.ALREADY_THERE },
+                outcomes.count { it == AddOutcome.FAILED },
+            )
+            return
+        }
+        if (playlists.isEmpty()) return
         viewModelScope.launch {
             val outcomes = playlists.map { addOne(it, song) }
             onResult(
@@ -1085,7 +1122,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         if (songs.isEmpty()) return onResult(0, 0, 0)
         // Answered either way: the queue's picker waits on this to close.
-        if (!requireSignIn() || playlists.isEmpty()) return onResult(0, 0, songs.size)
+        if (playlists.isEmpty()) return onResult(0, 0, songs.size)
+        if (!requireSignIn()) {
+            var added = 0
+            var alreadyThere = 0
+            var failed = 0
+            val unique = songs.distinctBy { it.videoId }
+            playlists.forEach { playlist ->
+                unique.forEach { song ->
+                    when (addToLocal(playlist.playlistId, song)) {
+                        AddOutcome.ADDED -> added++
+                        AddOutcome.ALREADY_THERE -> alreadyThere++
+                        AddOutcome.FAILED -> failed++
+                    }
+                }
+            }
+            return onResult(added, alreadyThere, failed)
+        }
         viewModelScope.launch {
             var addedCount = 0
             var alreadyThereCount = 0
@@ -1117,6 +1170,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private enum class AddOutcome { ADDED, ALREADY_THERE, FAILED }
 
+    /** Adds [song] to a device playlist by its id; never touches the account. */
+    private fun addToLocal(playlistId: String, song: Song): AddOutcome {
+        val playlist = LocalPlaylistStore.getPlaylist(playlistId) ?: return AddOutcome.FAILED
+        if (playlist.songs.any { it.videoId == song.videoId }) return AddOutcome.ALREADY_THERE
+        LocalPlaylistStore.addSong(playlist.browseId, song)
+        return AddOutcome.ADDED
+    }
+
     private suspend fun addOne(playlist: UserPlaylist, song: Song): AddOutcome {
         val openSongs = (_detailStack.value.firstOrNull { it.browseId == playlist.browseId }
             ?.songs as? UiState.Success)?.data
@@ -1142,8 +1203,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * playlist the user has to add to again.
      */
     fun createPlaylist(title: String, privacy: PlaylistPrivacy, song: Song? = null) {
-        if (!requireSignIn()) return
         val name = title.trim().ifBlank { text(R.string.new_playlist) }
+        if (!requireSignIn()) {
+            // Signed out: keep the playlist on this device.
+            LocalPlaylistStore.savePlaylist(name, listOfNotNull(song))
+            return
+        }
         viewModelScope.launch {
             YtMusicRepository.createPlaylist(
                 title = name,
@@ -1163,7 +1228,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Account-only batch create; never falls back to a different destination. */
+    /** Batch create: the account when signed in, otherwise this device. */
     fun createPlaylist(
         title: String,
         privacy: PlaylistPrivacy,
@@ -1174,12 +1239,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             onResult(0, 0, 0)
             return
         }
-        if (!requireSignIn()) {
-            onResult(0, 0, songs.size)
-            return
-        }
         val name = title.trim().ifBlank { text(R.string.new_playlist) }
         val uniqueSongs = songs.distinctBy { it.videoId }
+        if (!requireSignIn()) {
+            LocalPlaylistStore.savePlaylist(name, uniqueSongs)
+            val counted = HashSet<String>()
+            var added = 0
+            var alreadyThere = 0
+            songs.forEach { if (counted.add(it.videoId)) added++ else alreadyThere++ }
+            onResult(added, alreadyThere, 0)
+            return
+        }
         viewModelScope.launch {
             val initial = uniqueSongs.take(50)
             val playlistId = YtMusicRepository.createPlaylist(
