@@ -312,16 +312,16 @@ fun SongActionsMenu(
         // playlist's answer there, not YouTube's, and neither needs an account.
         // Remove stands without an account too: a playlist imported onto
         // this device is the user's to edit while signed out.
-        if (canRate || onRemoveFromPlaylist != null) {
+        // Add to playlist is offered signed out too: it files the track in a
+        // playlist kept on this device (see LocalPlaylistStore).
+        run {
             if (startsGroup()) IosMenuSeparator()
-            if (canRate) {
-                ActionRow(
-                    icon = SfIcons.AddToPlaylist,
-                    label = stringResource(R.string.add_to_playlist),
-                    accent = palette.accent,
-                    onClick = onAddToPlaylist,
-                )
-            }
+            ActionRow(
+                icon = SfIcons.AddToPlaylist,
+                label = stringResource(R.string.add_to_playlist),
+                accent = palette.accent,
+                onClick = onAddToPlaylist,
+            )
             onRemoveFromPlaylist?.let {
                 ActionRow(
                     icon = SfIcons.RemoveFromPlaylist,
@@ -366,6 +366,7 @@ fun SongActionsMenu(
             )
         }
         WebDavUploadRow(song, palette, song.localUri != null, onUploadToWebDav)
+        VersoDeleteRow(song)
 
         if (startsGroup()) IosMenuSeparator()
         // Names where each one leads under it, as a menu's "Go to" does.

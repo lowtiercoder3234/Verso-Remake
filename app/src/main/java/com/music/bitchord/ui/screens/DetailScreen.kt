@@ -183,6 +183,7 @@ import com.music.bitchord.ui.icons.BitChordIcons
 import com.music.bitchord.ui.graphics.FADE_CURVE_STOPS
 import com.music.bitchord.ui.graphics.smootherStep
 import com.music.bitchord.ui.player.CanvasArtworkPlayer
+import com.music.bitchord.ui.components.AddMusicButton
 import com.music.bitchord.ui.theme.ArtworkPalette
 import com.music.bitchord.ui.theme.rememberArtworkPalette
 import kotlin.math.roundToInt
@@ -357,6 +358,8 @@ fun DetailScreen(
      * photo, not in this header.
      */
     songSort: SongSort = SongSort.DEFAULT,
+    /** Set for a playlist kept on this device: shows an "Add music" button under the header. */
+    onAddMusic: (() -> Unit)? = null,
     /**
      * Set when this page is a device folder — Downloads, Local Music and the
      * like. The header is the same as any playlist's; under it, instead of one
@@ -712,6 +715,10 @@ fun DetailScreen(
                 }
             }
             if (!isArtist) aboutItem()
+
+            if (onAddMusic != null && !isArtist) {
+                item(key = "add-music-button") { AddMusicButton(onClick = onAddMusic) }
+            }
 
             when (val state = page.songs) {
                 is UiState.Loading -> detailSkeleton(isArtist)

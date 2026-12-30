@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.player
 
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
@@ -2036,7 +2037,41 @@ fun NowPlayingScreen(
     // The drawers and dialogs the player raises over itself. Mounted beside
     // whichever layout is on screen, by [FrostedPlayerFrame] — they are
     // overlays over the player, not part of any shape of it.
+    var versoFullLyrics by remember { mutableStateOf(false) }
     val playerOverlays: @Composable () -> Unit = {
+        if (lyricsOpen) {
+            Box(Modifier.fillMaxSize()) {
+                VersoFullLyricsButton(
+                    Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp),
+                ) { versoFullLyrics = true }
+            }
+        }
+        if (versoFullLyrics) {
+            VersoFullLyrics(
+                title = song.title,
+                artist = song.artist,
+                artworkUrl = song.thumbnailUrl,
+                isPlaying = isPlaying,
+                onPlayPause = onPlayPause,
+                onNext = onNext,
+                onPrevious = onPrevious,
+                onClose = { versoFullLyrics = false },
+            ) { panelModifier ->
+                LyricsPanel(
+                    lines = lyrics.orEmpty(),
+                    trackKey = song.videoId,
+                    playhead = lyricsPlayhead,
+                    looking = !lyricsUnavailable,
+                    isPlaying = isPlaying && position.advancing,
+                    onSeekToLine = seekToLyric,
+                    controlsOpen = true,
+                    onRevealControls = {},
+                    onHideControls = {},
+                    centerFocus = true,
+                    modifier = panelModifier,
+                )
+            }
+        }
         if (showVideoQuality) {
             VideoQualitySheet(
                 hazeState = playerHaze,

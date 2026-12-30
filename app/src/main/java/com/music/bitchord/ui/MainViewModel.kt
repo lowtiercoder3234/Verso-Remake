@@ -1483,7 +1483,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (page.browseId != browseId) return@map page
             val songs = when (val state = page.songs) {
                 is UiState.Success -> state.data
-                is UiState.Error -> if (state.message == text(R.string.no_tracks_here)) emptyList() else return@map page
+                is UiState.Error -> if (
+                    state.message == text(R.string.no_tracks_here) ||
+                    state.message == text(R.string.spotify_import_empty_playlist)
+                ) emptyList() else return@map page
                 UiState.Loading -> return@map page
             }
             // Already there — a track added twice is two real entries on

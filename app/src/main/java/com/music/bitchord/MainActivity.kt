@@ -810,6 +810,8 @@ private fun BitChordApp(
     // Separate from [songActions] so the menu can close behind it — the picker
     // is the next step, not a second sheet stacked on the first.
     var playlistTarget by remember { mutableStateOf<Song?>(null) }
+    // Browse id of the on-device playlist whose "Add music" sheet is open.
+    var addMusicTarget by remember { mutableStateOf<String?>(null) }
     // Which credited artist of a collaboration to open, or null when the picker
     // is closed. Separate from [songActions] for the same reason as
     // [playlistTarget]: the menu closes behind the picker it hands over to.
@@ -3671,6 +3673,11 @@ private fun BitChordApp(
                                         null
                                     },
                                     songSort = songSort,
+                                    onAddMusic = if (localPlaylists.any { it.browseId == page.browseId }) {
+                                        { addMusicTarget = page.browseId }
+                                    } else {
+                                        null
+                                    },
                                     folder = folder,
                                     contentPadding = listPadding,
                                     reorder = if (reordering != null) {
@@ -5407,6 +5414,21 @@ private fun BitChordApp(
                     }
                 },
             )
+        }
+
+        // ---- Add music straight into an on-device playlist ----
+        addMusicTarget?.let { browseId ->
+            val current = localPlaylists.firstOrNull { it.browseId == browseId }
+            if (current == null) {
+                addMusicTarget = null
+            } else {
+                com.music.bitchord.ui.components.AddMusicSheet(
+                    playlistTitle = current.title,
+                    addedIds = current.songs.map { it.videoId }.toSet(),
+                    onAdd = { song -> viewModel.addSuggestedSong(browseId, song) },
+                    onDismiss = { addMusicTarget = null },
+                )
+            }
         }
 
         // ---- Add to playlist / new playlist ----

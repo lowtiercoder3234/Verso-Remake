@@ -1,0 +1,1185 @@
+diff --git a/.github/workflows/verso.yml b/.github/workflows/verso.yml
+new file mode 100644
+index 0000000..e870c81
+--- /dev/null
++++ b/.github/workflows/verso.yml
+@@ -0,0 +1,18 @@
++name: Verso debug APK
++on:
++  workflow_dispatch:
++jobs:
++  build:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v5
++      - uses: actions/setup-java@v5
++        with:
++          distribution: temurin
++          java-version: '17'
++      - uses: gradle/actions/setup-gradle@v5
++      - run: chmod +x gradlew && ./gradlew :app:assembleProdDebug
++      - uses: actions/upload-artifact@v5
++        with:
++          name: verso-apk
++          path: app/build/outputs/apk/prod/debug/*.apk
+diff --git a/VERSO.md b/VERSO.md
+new file mode 100644
+index 0000000..de680c5
+--- /dev/null
++++ b/VERSO.md
+@@ -0,0 +1,7 @@
++Verso overlay for BitChord (GPL-3.0), based on upstream commit 7709344.
++Copy these files over your fork, keeping the folder paths. No files are removed.
++Build: GitHub > Actions > "Verso debug APK" > Run workflow.
++Modified by Verso, December 2026.
++
++New: VersoFullLyrics.kt, VersoDelete.kt, VersoBackup.kt, .github/workflows/verso.yml
++Changed: NowPlayingScreen.kt, SongActionsMenu.kt, SettingsSheet.kt, app/build.gradle.kts, strings.xml (app name)
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index a352898..37faada 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -86,7 +86,7 @@ android {
+     }
+ 
+     defaultConfig {
+-        applicationId = "com.music.bitchord"
++        applicationId = "com.verso.music"
+         // 26 keeps reach wide; real-time blur (RenderEffect) kicks in on API 31+,
+         // Haze falls back to a translucent scrim below that.
+         minSdk = 26
+@@ -119,8 +119,8 @@ android {
+         abi {
+             isEnable = true
+             reset()
+-            include("armeabi-v7a", "arm64-v8a", "x86_64")
+-            isUniversalApk = true
++            include("arm64-v8a")
++            isUniversalApk = false
+         }
+     }
+ 
+@@ -144,8 +144,8 @@ android {
+     productFlavors {
+         create("dev") {
+             dimension = "env"
+-            applicationId = "com.dev.bitchord"
+-            resValue("string", "app_name", "BitChord Dev")
++            applicationId = "com.dev.verso"
++            resValue("string", "app_name", "Verso Dev")
+         }
+         create("prod") {
+             dimension = "env"
+diff --git a/app/src/main/java/com/music/bitchord/MainActivity.kt b/app/src/main/java/com/music/bitchord/MainActivity.kt
+index 51458f2..1a16013 100644
+--- a/app/src/main/java/com/music/bitchord/MainActivity.kt
++++ b/app/src/main/java/com/music/bitchord/MainActivity.kt
+@@ -810,6 +810,8 @@ private fun BitChordApp(
+     // Separate from [songActions] so the menu can close behind it — the picker
+     // is the next step, not a second sheet stacked on the first.
+     var playlistTarget by remember { mutableStateOf<Song?>(null) }
++    // Browse id of the on-device playlist whose "Add music" sheet is open.
++    var addMusicTarget by remember { mutableStateOf<String?>(null) }
+     // Which credited artist of a collaboration to open, or null when the picker
+     // is closed. Separate from [songActions] for the same reason as
+     // [playlistTarget]: the menu closes behind the picker it hands over to.
+@@ -3671,6 +3673,11 @@ private fun BitChordApp(
+                                         null
+                                     },
+                                     songSort = songSort,
++                                    onAddMusic = if (localPlaylists.any { it.browseId == page.browseId }) {
++                                        { addMusicTarget = page.browseId }
++                                    } else {
++                                        null
++                                    },
+                                     folder = folder,
+                                     contentPadding = listPadding,
+                                     reorder = if (reordering != null) {
+@@ -5409,6 +5416,21 @@ private fun BitChordApp(
+             )
+         }
+ 
++        // ---- Add music straight into an on-device playlist ----
++        addMusicTarget?.let { browseId ->
++            val current = localPlaylists.firstOrNull { it.browseId == browseId }
++            if (current == null) {
++                addMusicTarget = null
++            } else {
++                com.music.bitchord.ui.components.AddMusicSheet(
++                    playlistTitle = current.title,
++                    addedIds = current.songs.map { it.videoId }.toSet(),
++                    onAdd = { song -> viewModel.addSuggestedSong(browseId, song) },
++                    onDismiss = { addMusicTarget = null },
++                )
++            }
++        }
++
+         // ---- Add to playlist / new playlist ----
+         // One sheet for both, because they are one decision: the list of
+         // playlists with a way to make another. `creatingPlaylist` opens it
+diff --git a/app/src/main/java/com/music/bitchord/ui/MainViewModel.kt b/app/src/main/java/com/music/bitchord/ui/MainViewModel.kt
+index 22e9556..7748e16 100644
+--- a/app/src/main/java/com/music/bitchord/ui/MainViewModel.kt
++++ b/app/src/main/java/com/music/bitchord/ui/MainViewModel.kt
+@@ -1483,7 +1483,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
+             if (page.browseId != browseId) return@map page
+             val songs = when (val state = page.songs) {
+                 is UiState.Success -> state.data
+-                is UiState.Error -> if (state.message == text(R.string.no_tracks_here)) emptyList() else return@map page
++                is UiState.Error -> if (
++                    state.message == text(R.string.no_tracks_here) ||
++                    state.message == text(R.string.spotify_import_empty_playlist)
++                ) emptyList() else return@map page
+                 UiState.Loading -> return@map page
+             }
+             // Already there — a track added twice is two real entries on
+diff --git a/app/src/main/java/com/music/bitchord/ui/components/AddMusicSheet.kt b/app/src/main/java/com/music/bitchord/ui/components/AddMusicSheet.kt
+new file mode 100644
+index 0000000..8cdb032
+--- /dev/null
++++ b/app/src/main/java/com/music/bitchord/ui/components/AddMusicSheet.kt
+@@ -0,0 +1,283 @@
++package com.music.bitchord.ui.components
++
++import androidx.compose.foundation.background
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.imePadding
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.statusBarsPadding
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.lazy.items
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.text.BasicTextField
++import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.HorizontalDivider
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.ModalBottomSheet
++import androidx.compose.material3.Text
++import androidx.compose.material3.rememberModalBottomSheetState
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.RectangleShape
++import androidx.compose.ui.graphics.SolidColor
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import coil3.compose.AsyncImage
++import com.music.bitchord.data.YtMusicRepository
++import com.music.bitchord.data.model.SearchFilter
++import com.music.bitchord.data.model.SearchResult
++import com.music.bitchord.data.model.Song
++import com.music.bitchord.ui.icons.BitChordIcons
++import com.music.bitchord.ui.icons.SfIcons
++import kotlinx.coroutines.delay
++
++/**
++ * The "Add music" pill shown under the header of a playlist kept on this
++ * device, so songs can be added without leaving the playlist.
++ */
++@Composable
++fun AddMusicButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
++    Box(
++        modifier = modifier
++            .fillMaxWidth()
++            .padding(horizontal = 22.dp, vertical = 10.dp),
++        contentAlignment = Alignment.Center,
++    ) {
++        Row(
++            modifier = Modifier
++                .clip(RoundedCornerShape(50))
++                .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.12f))
++                .clickable(onClick = onClick)
++                .padding(horizontal = 20.dp, vertical = 11.dp),
++            verticalAlignment = Alignment.CenterVertically,
++        ) {
++            Icon(
++                imageVector = BitChordIcons.Plus,
++                contentDescription = null,
++                modifier = Modifier.size(18.dp),
++                tint = MaterialTheme.colorScheme.onBackground,
++            )
++            Spacer(Modifier.width(8.dp))
++            Text(
++                text = "Add music",
++                style = MaterialTheme.typography.titleSmall,
++                color = MaterialTheme.colorScheme.onBackground,
++            )
++        }
++    }
++}
++
++/**
++ * Search for songs and tap one to add it to the playlist. A song already in
++ * the playlist shows a tick instead of the plus. The sheet stays open so
++ * several songs can be added in a row.
++ *
++ * [addedIds] are the video ids already in the playlist; it is read live, so
++ * the tick appears as soon as the song is stored.
++ */
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++fun AddMusicSheet(
++    playlistTitle: String,
++    addedIds: Set<String>,
++    onAdd: (Song) -> Unit,
++    onDismiss: () -> Unit,
++) {
++    var query by remember { mutableStateOf("") }
++    var results by remember { mutableStateOf<List<Song>>(emptyList()) }
++    var loading by remember { mutableStateOf(false) }
++    var failed by remember { mutableStateOf(false) }
++
++    // A new keystroke cancels the previous wait, so this only searches once
++    // typing pauses.
++    LaunchedEffect(query) {
++        val term = query.trim()
++        if (term.isEmpty()) {
++            results = emptyList()
++            loading = false
++            failed = false
++            return@LaunchedEffect
++        }
++        loading = true
++        failed = false
++        delay(450)
++        val rows = YtMusicRepository.search(term, SearchFilter.SONGS).getOrNull()
++        if (rows == null) {
++            results = emptyList()
++            failed = true
++        } else {
++            results = rows
++                .mapNotNull { row ->
++                    when (row) {
++                        is SearchResult.TopTrack -> row.song
++                        is SearchResult.Track -> row.song
++                        is SearchResult.Browse -> null
++                    }
++                }
++                .distinctBy { it.videoId }
++        }
++        loading = false
++    }
++
++    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
++    ModalBottomSheet(
++        onDismissRequest = onDismiss,
++        sheetState = sheetState,
++        shape = RectangleShape,
++        containerColor = MaterialTheme.colorScheme.background,
++        dragHandle = null,
++        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
++    ) {
++        Column(
++            Modifier
++                .fillMaxSize()
++                .statusBarsPadding()
++                .imePadding(),
++        ) {
++            Row(
++                modifier = Modifier
++                    .fillMaxWidth()
++                    .padding(start = 22.dp, end = 8.dp, top = 8.dp),
++                verticalAlignment = Alignment.CenterVertically,
++            ) {
++                Column(Modifier.weight(1f)) {
++                    Text(
++                        text = "Add music",
++                        style = MaterialTheme.typography.titleLarge,
++                        color = MaterialTheme.colorScheme.onBackground,
++                    )
++                    Text(
++                        text = playlistTitle,
++                        style = MaterialTheme.typography.bodyMedium,
++                        color = MaterialTheme.colorScheme.onSurfaceVariant,
++                        maxLines = 1,
++                        overflow = TextOverflow.Ellipsis,
++                    )
++                }
++                IconButton(onClick = onDismiss) {
++                    Icon(
++                        imageVector = SfIcons.Close,
++                        contentDescription = "Close",
++                        tint = MaterialTheme.colorScheme.onBackground,
++                    )
++                }
++            }
++
++            Box(
++                modifier = Modifier
++                    .fillMaxWidth()
++                    .padding(horizontal = 22.dp, vertical = 12.dp)
++                    .clip(RoundedCornerShape(12.dp))
++                    .background(MaterialTheme.colorScheme.surfaceVariant)
++                    .padding(horizontal = 14.dp, vertical = 12.dp),
++            ) {
++                if (query.isEmpty()) {
++                    Text(
++                        text = "Search songs",
++                        style = MaterialTheme.typography.bodyLarge,
++                        color = MaterialTheme.colorScheme.onSurfaceVariant,
++                    )
++                }
++                BasicTextField(
++                    value = query,
++                    onValueChange = { query = it },
++                    singleLine = true,
++                    textStyle = MaterialTheme.typography.bodyLarge.copy(
++                        color = MaterialTheme.colorScheme.onBackground,
++                    ),
++                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
++                    modifier = Modifier.fillMaxWidth(),
++                )
++            }
++            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
++
++            if (loading && results.isEmpty()) {
++                Box(
++                    modifier = Modifier
++                        .fillMaxWidth()
++                        .padding(32.dp),
++                    contentAlignment = Alignment.Center,
++                ) {
++                    CircularProgressIndicator()
++                }
++            } else if (results.isEmpty() && query.isNotBlank() && !loading) {
++                Text(
++                    text = if (failed) "Search failed. Check your connection." else "No songs found",
++                    style = MaterialTheme.typography.bodyLarge,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 24.dp),
++                )
++            } else {
++                LazyColumn(Modifier.fillMaxSize()) {
++                    items(results, key = { it.videoId }) { song ->
++                        val added = song.videoId in addedIds
++                        Row(
++                            modifier = Modifier
++                                .fillMaxWidth()
++                                .clickable(enabled = !added) { onAdd(song) }
++                                .padding(horizontal = 22.dp, vertical = 8.dp),
++                            verticalAlignment = Alignment.CenterVertically,
++                        ) {
++                            AsyncImage(
++                                model = song.thumbnailUrl,
++                                contentDescription = null,
++                                contentScale = ContentScale.Crop,
++                                modifier = Modifier
++                                    .size(48.dp)
++                                    .clip(RoundedCornerShape(7.dp))
++                                    .background(MaterialTheme.colorScheme.surfaceVariant),
++                            )
++                            Spacer(Modifier.width(14.dp))
++                            Column(Modifier.weight(1f)) {
++                                Text(
++                                    text = song.title,
++                                    style = MaterialTheme.typography.bodyLarge,
++                                    color = MaterialTheme.colorScheme.onBackground,
++                                    maxLines = 1,
++                                    overflow = TextOverflow.Ellipsis,
++                                )
++                                Text(
++                                    text = song.artist,
++                                    style = MaterialTheme.typography.bodyMedium,
++                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                                    maxLines = 1,
++                                    overflow = TextOverflow.Ellipsis,
++                                )
++                            }
++                            Spacer(Modifier.width(12.dp))
++                            Icon(
++                                imageVector = if (added) BitChordIcons.Check else BitChordIcons.Plus,
++                                contentDescription = null,
++                                modifier = Modifier.size(22.dp),
++                                tint = if (added) {
++                                    MaterialTheme.colorScheme.primary
++                                } else {
++                                    MaterialTheme.colorScheme.onBackground
++                                },
++                            )
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/com/music/bitchord/ui/components/SongActionsMenu.kt b/app/src/main/java/com/music/bitchord/ui/components/SongActionsMenu.kt
+index 66ddb71..e93ef29 100644
+--- a/app/src/main/java/com/music/bitchord/ui/components/SongActionsMenu.kt
++++ b/app/src/main/java/com/music/bitchord/ui/components/SongActionsMenu.kt
+@@ -312,16 +312,16 @@ fun SongActionsMenu(
+         // playlist's answer there, not YouTube's, and neither needs an account.
+         // Remove stands without an account too: a playlist imported onto
+         // this device is the user's to edit while signed out.
+-        if (canRate || onRemoveFromPlaylist != null) {
++        // Add to playlist is offered signed out too: it files the track in a
++        // playlist kept on this device (see LocalPlaylistStore).
++        run {
+             if (startsGroup()) IosMenuSeparator()
+-            if (canRate) {
+-                ActionRow(
+-                    icon = SfIcons.AddToPlaylist,
+-                    label = stringResource(R.string.add_to_playlist),
+-                    accent = palette.accent,
+-                    onClick = onAddToPlaylist,
+-                )
+-            }
++            ActionRow(
++                icon = SfIcons.AddToPlaylist,
++                label = stringResource(R.string.add_to_playlist),
++                accent = palette.accent,
++                onClick = onAddToPlaylist,
++            )
+             onRemoveFromPlaylist?.let {
+                 ActionRow(
+                     icon = SfIcons.RemoveFromPlaylist,
+@@ -366,6 +366,7 @@ fun SongActionsMenu(
+             )
+         }
+         WebDavUploadRow(song, palette, song.localUri != null, onUploadToWebDav)
++        VersoDeleteRow(song)
+ 
+         if (startsGroup()) IosMenuSeparator()
+         // Names where each one leads under it, as a menu's "Go to" does.
+diff --git a/app/src/main/java/com/music/bitchord/ui/components/VersoDelete.kt b/app/src/main/java/com/music/bitchord/ui/components/VersoDelete.kt
+new file mode 100644
+index 0000000..6db1100
+--- /dev/null
++++ b/app/src/main/java/com/music/bitchord/ui/components/VersoDelete.kt
+@@ -0,0 +1,60 @@
++package com.music.bitchord.ui.components
++
++import android.app.Activity
++import android.net.Uri
++import android.os.Build
++import android.provider.MediaStore
++import android.widget.Toast
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.IntentSenderRequest
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.*
++import androidx.compose.ui.platform.LocalContext
++import com.music.bitchord.data.model.Song
++import com.music.bitchord.ui.icons.SfIcons
++
++/** The MediaStore address of a song's file on this phone, or null. */
++private fun deviceUri(song: Song): Uri? =
++    listOfNotNull(song.localUri, song.videoId)
++        .firstOrNull { it.startsWith("content://media/") }
++        ?.let(Uri::parse)
++
++/** "Delete from phone" row for the song menu. Draws nothing for songs with no file. */
++@Composable
++internal fun VersoDeleteRow(song: Song) {
++    val uri = deviceUri(song) ?: return
++    val context = LocalContext.current
++    var confirm by remember { mutableStateOf(false) }
++    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
++    val launcher = rememberLauncherForActivityResult(
++        ActivityResultContracts.StartIntentSenderForResult()
++    ) { result ->
++        if (result.resultCode == Activity.RESULT_OK) toast("Lagu dihapus")
++    }
++    ActionRow(SfIcons.Trash, "Hapus dari HP") { confirm = true }
++    if (confirm) {
++        AlertDialog(
++            onDismissRequest = { confirm = false },
++            title = { Text("Hapus lagu ini?") },
++            text = { Text("File lagu akan dihapus permanen dari HP.") },
++            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Batal") } },
++            confirmButton = {
++                TextButton(onClick = {
++                    confirm = false
++                    runCatching {
++                        if (Build.VERSION.SDK_INT >= 30) {
++                            val sender = MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
++                            launcher.launch(IntentSenderRequest.Builder(sender).build())
++                        } else {
++                            val done = context.contentResolver.delete(uri, null, null) > 0
++                            toast(if (done) "Lagu dihapus" else "Gagal menghapus")
++                        }
++                    }.onFailure { toast("Gagal menghapus") }
++                }) { Text("Hapus") }
++            },
++        )
++    }
++}
+diff --git a/app/src/main/java/com/music/bitchord/ui/screens/DetailScreen.kt b/app/src/main/java/com/music/bitchord/ui/screens/DetailScreen.kt
+index 590eb9a..6f2a3af 100644
+--- a/app/src/main/java/com/music/bitchord/ui/screens/DetailScreen.kt
++++ b/app/src/main/java/com/music/bitchord/ui/screens/DetailScreen.kt
+@@ -183,6 +183,7 @@ import com.music.bitchord.ui.icons.BitChordIcons
+ import com.music.bitchord.ui.graphics.FADE_CURVE_STOPS
+ import com.music.bitchord.ui.graphics.smootherStep
+ import com.music.bitchord.ui.player.CanvasArtworkPlayer
++import com.music.bitchord.ui.components.AddMusicButton
+ import com.music.bitchord.ui.theme.ArtworkPalette
+ import com.music.bitchord.ui.theme.rememberArtworkPalette
+ import kotlin.math.roundToInt
+@@ -357,6 +358,8 @@ fun DetailScreen(
+      * photo, not in this header.
+      */
+     songSort: SongSort = SongSort.DEFAULT,
++    /** Set for a playlist kept on this device: shows an "Add music" button under the header. */
++    onAddMusic: (() -> Unit)? = null,
+     /**
+      * Set when this page is a device folder — Downloads, Local Music and the
+      * like. The header is the same as any playlist's; under it, instead of one
+@@ -713,6 +716,10 @@ fun DetailScreen(
+             }
+             if (!isArtist) aboutItem()
+ 
++            if (onAddMusic != null && !isArtist) {
++                item(key = "add-music-button") { AddMusicButton(onClick = onAddMusic) }
++            }
++
+             when (val state = page.songs) {
+                 is UiState.Loading -> detailSkeleton(isArtist)
+                 is UiState.Error -> item { MessageState(state.message) }
+diff --git a/app/src/main/java/com/music/bitchord/ui/screens/SettingsSheet.kt b/app/src/main/java/com/music/bitchord/ui/screens/SettingsSheet.kt
+index 34cb7cc..886ccfb 100644
+--- a/app/src/main/java/com/music/bitchord/ui/screens/SettingsSheet.kt
++++ b/app/src/main/java/com/music/bitchord/ui/screens/SettingsSheet.kt
+@@ -1946,6 +1946,7 @@ fun SettingsScreen(
+         val cacheLimitMb = if (cacheUnlimited) CACHE_UNLIMITED_STOP_MB else (cacheLimitBytes / (1024 * 1024)).toInt()
+         val unlimitedLabel = stringResource(R.string.song_cache_unlimited)
+         val cacheLimitLabel = if (cacheUnlimited) unlimitedLabel else formatCacheSize(cacheLimitMb)
++        if (shows(SettingsCategory.STORAGE)) VersoBackupGroup()
+         if (shows(SettingsCategory.STORAGE)) SearchableSettingsGroup(search, header = stringResource(R.string.storage)) {
+             val showCacheFolderTitle = stringResource(R.string.show_cache_folder)
+             row(showCacheFolderTitle, "cache", "cached songs", "library", "folder") {
+diff --git a/app/src/main/java/com/music/bitchord/ui/screens/VersoBackup.kt b/app/src/main/java/com/music/bitchord/ui/screens/VersoBackup.kt
+new file mode 100644
+index 0000000..754f13c
+--- /dev/null
++++ b/app/src/main/java/com/music/bitchord/ui/screens/VersoBackup.kt
+@@ -0,0 +1,102 @@
++package com.music.bitchord.ui.screens
++
++import android.content.Context
++import android.net.Uri
++import android.os.Process
++import android.widget.Toast
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.platform.LocalContext
++import com.music.bitchord.ui.icons.SfIcons
++import org.json.JSONArray
++import org.json.JSONObject
++import kotlin.system.exitProcess
++
++// Settings and local playlists only. Account and cookie stores are left out.
++private val backedUp = listOf("bitchord_settings", "bitchord_local_playlists", "bitchord_offline_playlists")
++
++private fun export(context: Context, uri: Uri) {
++    val root = JSONObject()
++    backedUp.forEach { name ->
++        val store = JSONObject()
++        context.getSharedPreferences(name, Context.MODE_PRIVATE).all.forEach { (key, value) ->
++            val item = JSONObject()
++            when (value) {
++                is Boolean -> item.put("t", "b").put("v", value)
++                is Int -> item.put("t", "i").put("v", value)
++                is Long -> item.put("t", "l").put("v", value)
++                is Float -> item.put("t", "f").put("v", value.toDouble())
++                is String -> item.put("t", "s").put("v", value)
++                is Set<*> -> item.put("t", "set").put("v", JSONArray(value.toList()))
++                else -> return@forEach
++            }
++            store.put(key, item)
++        }
++        root.put(name, store)
++    }
++    context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(root.toString().toByteArray()) }
++}
++
++private fun restore(context: Context, uri: Uri) {
++    val text = context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
++    val root = JSONObject(text)
++    require(backedUp.any { root.has(it) })
++    backedUp.filter { root.has(it) }.forEach { name ->
++        val store = root.getJSONObject(name)
++        val edit = context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear()
++        store.keys().forEach { key ->
++            val item = store.getJSONObject(key)
++            when (item.getString("t")) {
++                "b" -> edit.putBoolean(key, item.getBoolean("v"))
++                "i" -> edit.putInt(key, item.getInt("v"))
++                "l" -> edit.putLong(key, item.getLong("v"))
++                "f" -> edit.putFloat(key, item.getDouble("v").toFloat())
++                "s" -> edit.putString(key, item.getString("v"))
++                "set" -> {
++                    val array = item.getJSONArray("v")
++                    edit.putStringSet(key, (0 until array.length()).map { array.getString(it) }.toSet())
++                }
++            }
++        }
++        check(edit.commit())
++    }
++}
++
++@Composable
++internal fun VersoBackupGroup() {
++    val context = LocalContext.current
++    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
++    val save = rememberLauncherForActivityResult(
++        ActivityResultContracts.CreateDocument("application/json")
++    ) { uri ->
++        if (uri != null) runCatching { export(context, uri) }
++            .onSuccess { toast("Backup tersimpan") }
++            .onFailure { toast("Backup gagal") }
++    }
++    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
++        if (uri != null) runCatching { restore(context, uri) }
++            .onSuccess {
++                toast("Data dipulihkan. Buka lagi aplikasinya.")
++                // Stores are cached in memory, so restart to read the new values.
++                (context as? android.app.Activity)?.finishAffinity()
++                Process.killProcess(Process.myPid())
++                exitProcess(0)
++            }
++            .onFailure { toast("File backup tidak valid") }
++    }
++    SettingsGroup(header = "Verso") {
++        SettingsRow(
++            icon = SfIcons.Storage,
++            title = "Backup",
++            subtitle = "Simpan setelan dan playlist lokal ke file",
++            onClick = { save.launch("verso-backup.json") },
++        )
++        SettingsRow(
++            icon = SfIcons.Storage,
++            title = "Restore",
++            subtitle = "Pulihkan dari file backup",
++            onClick = { open.launch(arrayOf("*/*")) },
++        )
++    }
++}
+diff --git a/app/src/main/res/values-b+zh+Hant/strings.xml b/app/src/main/res/values-b+zh+Hant/strings.xml
+index f96fed7..0b0ab6e 100644
+--- a/app/src/main/res/values-b+zh+Hant/strings.xml
++++ b/app/src/main/res/values-b+zh+Hant/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">正在播放</string>
+     <string name="download_channel_name">下載</string>
+     <string name="download_channel_description">正在儲存到你的音樂資料夾的歌曲</string>
+diff --git a/app/src/main/res/values-de/strings.xml b/app/src/main/res/values-de/strings.xml
+index 767653d..101945b 100644
+--- a/app/src/main/res/values-de/strings.xml
++++ b/app/src/main/res/values-de/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">Wird wiedergegeben</string>
+     <string name="download_channel_name">Downloads</string>
+     <string name="download_channel_description">Songs, die in deinem Musikordner gespeichert werden</string>
+diff --git a/app/src/main/res/values-es/strings.xml b/app/src/main/res/values-es/strings.xml
+index b093ba8..60f322c 100644
+--- a/app/src/main/res/values-es/strings.xml
++++ b/app/src/main/res/values-es/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">Reproduciendo</string>
+     <string name="download_channel_name">Descargas</string>
+     <string name="download_channel_description">Canciones guardadas en tu carpeta Música</string>
+diff --git a/app/src/main/res/values-fr/strings.xml b/app/src/main/res/values-fr/strings.xml
+index b1b15d8..442b40b 100644
+--- a/app/src/main/res/values-fr/strings.xml
++++ b/app/src/main/res/values-fr/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">Lecture en cours</string>
+     <string name="download_channel_name">Téléchargements</string>
+     <string name="download_channel_description">Chansons enregistrées dans votre dossier Musique</string>
+diff --git a/app/src/main/res/values-he/strings.xml b/app/src/main/res/values-he/strings.xml
+index bfe520f..39135c9 100644
+--- a/app/src/main/res/values-he/strings.xml
++++ b/app/src/main/res/values-he/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version='1.0' encoding='utf-8'?>
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">מתנגן כעת</string>
+     <string name="download_channel_name">הורדות</string>
+     <string name="download_channel_description">שירים שנשמרים בתיקיית המוזיקה שלך</string>
+diff --git a/app/src/main/res/values-hi/strings.xml b/app/src/main/res/values-hi/strings.xml
+index 53ca14d..de6d0fb 100644
+--- a/app/src/main/res/values-hi/strings.xml
++++ b/app/src/main/res/values-hi/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">अभी चल रहा है</string>
+     <string name="download_channel_name">डाउनलोड</string>
+     <string name="download_channel_description">आपके संगीत फ़ोल्डर में सेव हो रहे गाने</string>
+diff --git a/app/src/main/res/values-id/strings.xml b/app/src/main/res/values-id/strings.xml
+index 7be1545..ff59dc4 100644
+--- a/app/src/main/res/values-id/strings.xml
++++ b/app/src/main/res/values-id/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">Sedang diputar</string>
+     <string name="download_channel_name">Unduhan</string>
+     <string name="download_channel_description">Lagu yang sedang disimpan ke folder Musik Anda</string>
+diff --git a/app/src/main/res/values-it/strings.xml b/app/src/main/res/values-it/strings.xml
+index 7031ca0..278ea70 100644
+--- a/app/src/main/res/values-it/strings.xml
++++ b/app/src/main/res/values-it/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">In riproduzione</string>
+     <string name="download_channel_name">Download</string>
+     <string name="download_channel_description">Brani salvati nella tua cartella Musica</string>
+diff --git a/app/src/main/res/values-ja/strings.xml b/app/src/main/res/values-ja/strings.xml
+index 4e9610e..513be22 100644
+--- a/app/src/main/res/values-ja/strings.xml
++++ b/app/src/main/res/values-ja/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">再生中</string>
+     <string name="download_channel_name">ダウンロード</string>
+     <string name="download_channel_description">ミュージックフォルダに保存中の曲</string>
+diff --git a/app/src/main/res/values-ko/strings.xml b/app/src/main/res/values-ko/strings.xml
+index 73feb23..baf27ad 100644
+--- a/app/src/main/res/values-ko/strings.xml
++++ b/app/src/main/res/values-ko/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">지금 재생 중</string>
+     <string name="download_channel_name">다운로드</string>
+     <string name="download_channel_description">음악 폴더에 저장하는 중인 곡</string>
+diff --git a/app/src/main/res/values-pl/strings.xml b/app/src/main/res/values-pl/strings.xml
+index a171e6c..bc85dd8 100644
+--- a/app/src/main/res/values-pl/strings.xml
++++ b/app/src/main/res/values-pl/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version='1.0' encoding='utf-8'?>
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">Teraz gra</string>
+     <string name="download_channel_name">Pobrane</string>
+     <string name="download_channel_description">Utwory są zapisywane do folderu Muzyka</string>
+diff --git a/app/src/main/res/values-pt/strings.xml b/app/src/main/res/values-pt/strings.xml
+index 467933a..e00a1d4 100644
+--- a/app/src/main/res/values-pt/strings.xml
++++ b/app/src/main/res/values-pt/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version='1.0' encoding='utf-8'?>
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">Tocando agora</string>
+     <string name="download_channel_name">Downloads</string>
+     <string name="download_channel_description">Músicas sendo salvas na sua pasta de Música</string>
+diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
+index 73d3fb9..0a9dcaf 100644
+--- a/app/src/main/res/values-ru/strings.xml
++++ b/app/src/main/res/values-ru/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">Сейчас играет</string>
+     <string name="download_channel_name">Загрузки</string>
+     <string name="download_channel_description">Песни сохраняются в папку «Музыка»</string>
+diff --git a/app/src/main/res/values-sv/strings.xml b/app/src/main/res/values-sv/strings.xml
+index 7b0e62e..1ace856 100644
+--- a/app/src/main/res/values-sv/strings.xml
++++ b/app/src/main/res/values-sv/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">Spelar nu</string>
+     <string name="download_channel_name">Nedladdningar</string>
+     <string name="download_channel_description">Låtar som sparas i din Musik-mapp</string>
+diff --git a/app/src/main/res/values-th/strings.xml b/app/src/main/res/values-th/strings.xml
+index 7c1d5e7..3a17d0a 100644
+--- a/app/src/main/res/values-th/strings.xml
++++ b/app/src/main/res/values-th/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">กำลังเล่น</string>
+     <string name="download_channel_name">การดาวน์โหลด</string>
+     <string name="download_channel_description">เพลงที่กำลังบันทึกลงในโฟลเดอร์เพลงของคุณ</string>
+diff --git a/app/src/main/res/values-tr/strings.xml b/app/src/main/res/values-tr/strings.xml
+index 15a6a3d..6975ecd 100644
+--- a/app/src/main/res/values-tr/strings.xml
++++ b/app/src/main/res/values-tr/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">Şu an çalıyor</string>
+     <string name="download_channel_name">İndirmeler</string>
+     <string name="download_channel_description">Müzik klasörüne kaydedilen şarkılar</string>
+diff --git a/app/src/main/res/values-vi/strings.xml b/app/src/main/res/values-vi/strings.xml
+index 46ec7d7..2d0bf4b 100644
+--- a/app/src/main/res/values-vi/strings.xml
++++ b/app/src/main/res/values-vi/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">Đang phát</string>
+     <string name="download_channel_name">Tải xuống</string>
+     <string name="download_channel_description">Các bài hát đang được lưu vào thư mục Nhạc của bạn</string>
+diff --git a/app/src/main/res/values-zh-rHK/strings.xml b/app/src/main/res/values-zh-rHK/strings.xml
+index 93e6f34..76bca8e 100644
+--- a/app/src/main/res/values-zh-rHK/strings.xml
++++ b/app/src/main/res/values-zh-rHK/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">正在播放</string>
+     <string name="download_channel_name">下載</string>
+     <string name="download_channel_description">正在儲存到你的音樂資料夾的歌曲</string>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index bd57a26..7419fda 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">正在播放</string>
+     <string name="download_channel_name">下載</string>
+     <string name="download_channel_description">正在儲存到你的音樂資料夾的歌曲</string>
+diff --git a/app/src/main/res/values-zh/strings.xml b/app/src/main/res/values-zh/strings.xml
+index 1afa6b4..27f8ca9 100644
+--- a/app/src/main/res/values-zh/strings.xml
++++ b/app/src/main/res/values-zh/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">正在播放</string>
+     <string name="download_channel_name">下载</string>
+     <string name="download_channel_description">正在保存到你的音乐文件夹的歌曲</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 167b1a4..54bf405 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">BitChord</string>
++    <string name="app_name">Verso</string>
+     <string name="playback_channel_name">Now playing</string>
+     <string name="download_channel_name">Downloads</string>
+     <string name="download_channel_description">Songs being saved to your Music folder</string>
+diff --git a/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/NowPlayingScreen.kt b/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/NowPlayingScreen.kt
+index 30acbc4..d75b342 100644
+--- a/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/NowPlayingScreen.kt
++++ b/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/NowPlayingScreen.kt
+@@ -1,5 +1,6 @@
+ package com.music.bitchord.ui.player
+ 
++import androidx.compose.foundation.layout.statusBarsPadding
+ import androidx.compose.runtime.CompositionLocalProvider
+ import androidx.compose.ui.unit.constrainHeight
+ import androidx.compose.ui.unit.constrainWidth
+@@ -2036,7 +2037,41 @@ fun NowPlayingScreen(
+     // The drawers and dialogs the player raises over itself. Mounted beside
+     // whichever layout is on screen, by [FrostedPlayerFrame] — they are
+     // overlays over the player, not part of any shape of it.
++    var versoFullLyrics by remember { mutableStateOf(false) }
+     val playerOverlays: @Composable () -> Unit = {
++        if (lyricsOpen) {
++            Box(Modifier.fillMaxSize()) {
++                VersoFullLyricsButton(
++                    Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(12.dp),
++                ) { versoFullLyrics = true }
++            }
++        }
++        if (versoFullLyrics) {
++            VersoFullLyrics(
++                title = song.title,
++                artist = song.artist,
++                artworkUrl = song.thumbnailUrl,
++                isPlaying = isPlaying,
++                onPlayPause = onPlayPause,
++                onNext = onNext,
++                onPrevious = onPrevious,
++                onClose = { versoFullLyrics = false },
++            ) { panelModifier ->
++                LyricsPanel(
++                    lines = lyrics.orEmpty(),
++                    trackKey = song.videoId,
++                    playhead = lyricsPlayhead,
++                    looking = !lyricsUnavailable,
++                    isPlaying = isPlaying && position.advancing,
++                    onSeekToLine = seekToLyric,
++                    controlsOpen = true,
++                    onRevealControls = {},
++                    onHideControls = {},
++                    centerFocus = true,
++                    modifier = panelModifier,
++                )
++            }
++        }
+         if (showVideoQuality) {
+             VideoQualitySheet(
+                 hazeState = playerHaze,
+diff --git a/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/VersoFullLyrics.kt b/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/VersoFullLyrics.kt
+new file mode 100644
+index 0000000..1a86206
+--- /dev/null
++++ b/sharedUi/src/jvmSharedMain/kotlin/com/music/bitchord/ui/player/VersoFullLyrics.kt
+@@ -0,0 +1,211 @@
++package com.music.bitchord.ui.player
++
++import androidx.compose.animation.core.FastOutSlowInEasing
++import androidx.compose.animation.core.RepeatMode
++import androidx.compose.animation.core.animateFloat
++import androidx.compose.animation.core.infiniteRepeatable
++import androidx.compose.animation.core.rememberInfiniteTransition
++import androidx.compose.animation.core.tween
++import androidx.compose.foundation.Canvas
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.rounded.Close
++import androidx.compose.material.icons.rounded.Fullscreen
++import androidx.compose.material.icons.rounded.Palette
++import androidx.compose.material.icons.rounded.Pause
++import androidx.compose.material.icons.rounded.PlayArrow
++import androidx.compose.material.icons.rounded.SkipNext
++import androidx.compose.material.icons.rounded.SkipPrevious
++import androidx.compose.material3.Icon
++import androidx.compose.material3.Text
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.blur
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.draw.drawWithContent
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.geometry.Rect
++import androidx.compose.ui.graphics.Brush
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.ColorFilter
++import androidx.compose.ui.graphics.ColorMatrix
++import androidx.compose.ui.graphics.CompositingStrategy
++import androidx.compose.ui.graphics.Paint
++import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
++import androidx.compose.ui.graphics.graphicsLayer
++import androidx.compose.ui.graphics.vector.ImageVector
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.layout.layout
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.Constraints
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import androidx.compose.ui.window.Dialog
++import androidx.compose.ui.window.DialogProperties
++import coil3.compose.AsyncImage
++
++/** A small button, top right. Place inside a full-size Box. */
++@Composable
++internal fun VersoFullLyricsButton(modifier: Modifier = Modifier, onClick: () -> Unit) {
++    VersoCircle(Icons.Rounded.Fullscreen, "Lirik layar penuh", Color.White, modifier, onClick)
++}
++
++@Composable
++private fun VersoCircle(
++    icon: ImageVector,
++    label: String,
++    tint: Color,
++    modifier: Modifier = Modifier,
++    onClick: () -> Unit,
++) {
++    Box(
++        modifier.size(44.dp).clip(CircleShape).background(tint.copy(alpha = 0.14f)).clickable(onClick = onClick),
++        contentAlignment = Alignment.Center,
++    ) { Icon(icon, label, tint = tint) }
++}
++
++/** Turns its content a quarter so it reads as landscape on a portrait window. */
++private fun Modifier.landscape(): Modifier = layout { measurable, constraints ->
++    val w = constraints.maxWidth
++    val h = constraints.maxHeight
++    if (w >= h) {
++        val p = measurable.measure(constraints)
++        layout(w, h) { p.place(0, 0) }
++    } else {
++        val p = measurable.measure(Constraints.fixed(h, w))
++        layout(w, h) { p.placeWithLayer((w - h) / 2, (h - w) / 2) { rotationZ = 90f } }
++    }
++}
++
++/** Flips white to black, keeping transparency, for the white background. */
++private fun Modifier.inverted(): Modifier = this
++    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
++    .drawWithContent {
++        val paint = Paint().apply {
++            colorFilter = ColorFilter.colorMatrix(
++                ColorMatrix(
++                    floatArrayOf(
++                        -1f, 0f, 0f, 0f, 255f,
++                        0f, -1f, 0f, 0f, 255f,
++                        0f, 0f, -1f, 0f, 255f,
++                        0f, 0f, 0f, 1f, 0f,
++                    )
++                )
++            )
++        }
++        drawIntoCanvas {
++            it.saveLayer(Rect(0f, 0f, size.width, size.height), paint)
++            drawContent()
++            it.restore()
++        }
++    }
++
++@Composable
++private fun GradientBalls() {
++    val move = rememberInfiniteTransition(label = "balls")
++    val colors = listOf(Color(0xFF3A4BFF), Color(0xFFD13CFF), Color(0xFF1FB6A6), Color(0xFFFF5C8A))
++    val phases = colors.indices.map { i ->
++        move.animateFloat(
++            0f, 1f,
++            infiniteRepeatable(tween(14000 + i * 3500, easing = FastOutSlowInEasing), RepeatMode.Reverse),
++            label = "ball$i",
++        )
++    }
++    Canvas(Modifier.fillMaxSize()) {
++        colors.forEachIndexed { i, color ->
++            val t = phases[i].value
++            val x = if (i % 2 == 0) t else 1f - t
++            val center = Offset(size.width * x, size.height * (0.15f + 0.23f * i))
++            val radius = size.maxDimension * 0.32f
++            drawCircle(
++                Brush.radialGradient(listOf(color.copy(alpha = 0.25f + 0.35f * t), Color.Transparent), center, radius),
++                radius, center,
++            )
++        }
++    }
++}
++
++private val backgroundNames = listOf("Hitam", "Putih", "Gradient Ball", "Album Cover")
++
++/**
++ * Full screen lyrics with a choice of background. [lyrics] is the player's own
++ * lyrics panel, handed in so syncing and seeking work exactly as they do there.
++ */
++@Composable
++internal fun VersoFullLyrics(
++    title: String,
++    artist: String,
++    artworkUrl: String?,
++    isPlaying: Boolean,
++    onPlayPause: () -> Unit,
++    onNext: () -> Unit,
++    onPrevious: () -> Unit,
++    onClose: () -> Unit,
++    lyrics: @Composable (Modifier) -> Unit,
++) {
++    var background by remember { mutableIntStateOf(0) }
++    var menu by remember { mutableStateOf(false) }
++    val white = background == 1
++    val tint = if (white) Color.Black else Color.White
++    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
++        Box(Modifier.fillMaxSize().background(if (white) Color.White else Color.Black).landscape()) {
++            if (background == 2) GradientBalls()
++            if (background == 3 && artworkUrl != null) {
++                AsyncImage(artworkUrl, null, Modifier.fillMaxSize().blur(60.dp), contentScale = ContentScale.Crop)
++                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
++            }
++            Box(Modifier.fillMaxSize().then(if (white) Modifier.inverted() else Modifier)) {
++                lyrics(Modifier.fillMaxSize().padding(horizontal = 56.dp))
++            }
++            Row(Modifier.align(Alignment.TopEnd).padding(16.dp)) {
++                VersoCircle(Icons.Rounded.Palette, "Warna latar", tint) { menu = !menu }
++                Spacer(Modifier.width(10.dp))
++                VersoCircle(Icons.Rounded.Close, "Tutup", tint, onClick = onClose)
++            }
++            if (menu) {
++                Column(
++                    Modifier
++                        .align(Alignment.TopEnd)
++                        .padding(top = 68.dp, end = 16.dp)
++                        .width(280.dp)
++                        .clip(RoundedCornerShape(22.dp))
++                        .background(Color(0xF2242428))
++                        .padding(14.dp),
++                ) {
++                    Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1)
++                    Text(artist, color = Color.White.copy(alpha = 0.6f), fontSize = 13.sp, maxLines = 1)
++                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
++                        VersoCircle(Icons.Rounded.SkipPrevious, "Sebelumnya", Color.White, onClick = onPrevious)
++                        VersoCircle(
++                            if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
++                            "Putar atau jeda", Color.White, onClick = onPlayPause,
++                        )
++                        VersoCircle(Icons.Rounded.SkipNext, "Berikutnya", Color.White, onClick = onNext)
++                    }
++                    backgroundNames.forEachIndexed { i, name ->
++                        Row(
++                            Modifier.fillMaxWidth().clickable { background = i }.padding(vertical = 5.dp),
++                            verticalAlignment = Alignment.CenterVertically,
++                        ) {
++                            val fill = when (i) {
++                                0 -> Brush.linearGradient(listOf(Color.Black, Color.Black))
++                                1 -> Brush.linearGradient(listOf(Color.White, Color.White))
++                                2 -> Brush.linearGradient(listOf(Color(0xFFFF5C8A), Color(0xFF3A8BFF)))
++                                else -> Brush.linearGradient(listOf(Color.Gray, Color.DarkGray))
++                            }
++                            Box(Modifier.size(24.dp).clip(CircleShape).background(fill).border(1.dp, Color.White.copy(alpha = 0.3f), CircleShape))
++                            Text(name, color = Color.White, modifier = Modifier.weight(1f).padding(start = 12.dp))
++                            if (background == i) Text("\u2713", color = Color.White)
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
