@@ -18,6 +18,7 @@ import androidx.work.WorkManager
 import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.DownloadStorage
 import com.music.bitchord.data.settings.DownloadQuality
 import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.SourceResolver
@@ -554,6 +555,19 @@ object Downloads {
         val deleted = DownloadStore.delete(context, uri)
         forget(videoId)
         deleted
+    }
+
+    /** Record a file that is already on the device as the download of [song]. */
+    fun adoptExisting(song: Song, uri: Uri) {
+        remember(song, song, uri)
+    }
+
+    /** Point every record of [oldUri] at [newUri], once a download has been moved. */
+    fun repoint(oldUri: String, newUri: String) {
+        record(
+            saved = { map -> map.mapValues { (_, value) -> if (value == oldUri) newUri else value } },
+            meta = { map -> map.mapValues { (_, saved) -> if (saved.uri == oldUri) saved.copy(uri = newUri) else saved } },
+        )
     }
 
     private fun forget(videoId: String) {
@@ -1429,6 +1443,10 @@ object Downloads {
                 val savedUri = destination.commit()
                 pending = null
                 remember(song, track, savedUri, route.downloadFormat, artworkUri)
+                // "Both": the private file is the record; this is the second copy.
+                if (AppSettings.downloadStorage.value == DownloadStorage.BOTH) {
+                    DownloadStore.mirrorToShared(context, savedUri)
+                }
                 DownloadSession.done(id)
                 clear(id)
                 Log.d(TAG, "saved $name")
@@ -1516,7 +1534,7 @@ object Downloads {
         // MediaStore.Audio refuses audio/webm on affected Android versions.
         // Keep Opus for app-private downloads, but pin exported downloads to
         // AAC-in-MP4 for both the initial resolve and any mid-transfer retry.
-        val requireM4a = AppSettings.exportDownloads.value
+        val requireM4a = AppSettings.writesShared()
         val stream = StreamResolver.resolveForDownload(track.videoId, quality.maxKbps, requireM4a)
         return Route(
             extension = stream.downloadExtension,
@@ -1606,7 +1624,7 @@ object Downloads {
      * [routeFor] gives.
      */
     private fun cachedRoute(copy: AudioCache.CompleteCopy): Route? {
-        if (copy.extension == "webm" && AppSettings.exportDownloads.value) return null
+        if (copy.extension == "webm" && AppSettings.writesShared()) return null
         return Route(
             extension = copy.extension,
             mimeType = copy.mimeType,
@@ -1726,7 +1744,7 @@ object Downloads {
             Log.d(TAG, "${stream.format.summary}: not a file a download can keep; passing")
             return null
         }
-        val export = AppSettings.exportDownloads.value
+        val export = AppSettings.writesShared()
         return when (probe) {
             is Downloader.Probe.Manifest -> {
                 val assembles = DownloadStore.storable(stream.format.codec)?.extension in ManifestFile.EXTENSIONS

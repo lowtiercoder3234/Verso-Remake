@@ -1,0 +1,1173 @@
+diff --git a/app/src/main/java/com/music/bitchord/MainActivity.kt b/app/src/main/java/com/music/bitchord/MainActivity.kt
+index e4ae601..8657ac8 100644
+--- a/app/src/main/java/com/music/bitchord/MainActivity.kt
++++ b/app/src/main/java/com/music/bitchord/MainActivity.kt
+@@ -168,6 +168,8 @@ import com.music.bitchord.data.model.durationMillis
+ import com.music.bitchord.data.scrobbling.LastFM
+ import com.music.bitchord.data.scrobbling.ResonanceManager
+ import com.music.bitchord.data.settings.AppSettings
++import com.music.bitchord.data.settings.LocalProfile
++import com.music.bitchord.download.DownloadLocations
+ import com.music.bitchord.data.settings.BitPerfectMode
+ import com.music.bitchord.ui.AddonBlockedAlert
+ import com.music.bitchord.data.settings.LibrarySort
+@@ -734,6 +736,7 @@ private fun BitChordApp(
+     var showAppLanguage by remember { mutableStateOf(false) }
+     var showTranslationLanguage by remember { mutableStateOf(false) }
+     var showAccountSelector by remember { mutableStateOf(false) }
++    var showProfileSheet by remember { mutableStateOf(false) }
+     var showListenBrainzLogin by remember { mutableStateOf(false) }
+     var showLastfmLogin by remember { mutableStateOf(false) }
+     var showResonanceLogin by remember { mutableStateOf(false) }
+@@ -1011,6 +1014,16 @@ private fun BitChordApp(
+         }
+     }
+     val account by viewModel.account.collectAsStateWithLifecycle()
++    // Who the listener is without an account; see LocalProfile.
++    val localName by LocalProfile.name.collectAsStateWithLifecycle()
++    val localPhoto by LocalProfile.photo.collectAsStateWithLifecycle()
++    val localColor by LocalProfile.colorIndex.collectAsStateWithLifecycle()
++    // Files left in Music/Verso by an earlier install are re-linked to the songs
++    // in the on-device playlists, so they read as downloads and not as local music.
++    val profileContext = LocalContext.current
++    LaunchedEffect(Unit) {
++        if (AppSettings.writesShared()) DownloadLocations.adoptFromMusic(profileContext)
++    }
+     val selectedChannelName by viewModel.selectedChannelName.collectAsStateWithLifecycle()
+     val googleAccounts by viewModel.googleAccounts.collectAsStateWithLifecycle()
+     val activeAccountId by viewModel.activeAccountId.collectAsStateWithLifecycle()
+@@ -2482,7 +2495,7 @@ private fun BitChordApp(
+         val blocked = songs.isNotEmpty() && !AppSettings.downloadsAllowedNow &&
+             songs.none { Downloads.servableFromCache(it.videoId) }
+         if (songs.isNotEmpty() && !blocked) {
+-            val needsStorage = AppSettings.exportDownloads.value && DownloadStore.needsLegacyPermission() &&
++            val needsStorage = AppSettings.writesShared() && DownloadStore.needsLegacyPermission() &&
+                 ContextCompat.checkSelfPermission(
+                     context,
+                     Manifest.permission.WRITE_EXTERNAL_STORAGE,
+@@ -3297,7 +3310,7 @@ private fun BitChordApp(
+                             } else if (pageRoute == AppRoute.Replay) {
+                                 ReplayScreen(
+                                     state = replay,
+-                                    holder = account?.name.orEmpty(),
++                                    holder = account?.name ?: localName,
+                                     onPeriodChange = setReplayPeriod,
+                                     onOpenStory = { replayStory = it },
+                                     // A track tapped on a chart is one the user already
+@@ -3768,7 +3781,7 @@ private fun BitChordApp(
+                                     recentlyPlayedLoading = homeRecentlyPlayedLoading && !hideRecents,
+                                     topPicks = topPicks,
+                                     topPicksLoading = topPicksLoading,
+-                                    listenerName = account?.name,
++                                    listenerName = account?.name ?: localName.takeIf { it.isNotBlank() },
+                                     // Neither shelf is drawn without its callback.
+                                     onTopPickClick = openTopPick.takeUnless { hideTopPicks },
+                                     onMoodClick = playMood.takeUnless { hideHomeMoods },
+@@ -4056,18 +4069,9 @@ private fun BitChordApp(
+                                     onNewPlaylist = { creatingPlaylist = true },
+                                     onImportSpotifyPlaylist = { showSpotifyImportDialog = true },
+                                     onShowAll = { shelf -> navigator.push(AppRoute.LibraryShowAll(shelf)) },
+-                                    replay = {
+-                                        LibraryReplayEntry(
+-                                            cards = replayCards,
+-                                            loading = replay.loading,
+-                                            holder = account?.name.orEmpty(),
+-                                            memberSince = replay.memberSince,
+-                                            onOpenReplay = { page ->
+-                                                replayLandingPage = page
+-                                                navigator.push(AppRoute.Replay)
+-                                            },
+-                                        )
+-                                    },
++                                    // The listening experience has its own button in the top
++                                    // bar now, beside the profile, rather than leading the page.
++                                    replay = {},
+                                     onSignIn = { webSession = WebSessionMode.SIGN_IN },
+                                     onRetry = viewModel::loadLibrary,
+                                     refreshing = MainViewModel.Feed.LIBRARY in refreshing,
+@@ -4345,6 +4349,19 @@ private fun BitChordApp(
+                                             tint = MaterialTheme.colorScheme.onSurface,
+                                         )
+                                     }
++                                    // The listening experience: Replay and the stats behind it.
++                                    IconButton(
++                                        onClick = {
++                                            replayLandingPage = ReplayStoryPage.INTRO
++                                            navigator.push(AppRoute.Replay)
++                                        },
++                                    ) {
++                                        Icon(
++                                            com.music.bitchord.ui.icons.SfIcons.BarChart,
++                                            contentDescription = "Listening experience",
++                                            tint = MaterialTheme.colorScheme.onSurface,
++                                        )
++                                    }
+                                 }
+                                 // Left of the account photo, and only on a Library
+                                 // "Show all" grid — the same control the Downloads
+@@ -4498,9 +4515,14 @@ private fun BitChordApp(
+                                         if (signedIn) {
+                                             viewModel.loadChannels()
+                                             showAccountSelector = true
+-                                        } else navigator.push(AppRoute.Settings)
++                                        } else showProfileSheet = true
+                                     },
+                                     onSwipeProfile = { forward -> viewModel.stepProfile(forward) },
++                                    localPhoto = localPhoto,
++                                    initial = localName.trim().firstOrNull()?.uppercaseChar()?.toString(),
++                                    tint = androidx.compose.ui.graphics.Color(
++                                        LocalProfile.COLORS[localColor.coerceIn(0, LocalProfile.COLORS.lastIndex)],
++                                    ),
+                                 )
+                             }
+                         },
+@@ -5309,7 +5331,7 @@ private fun BitChordApp(
+                 ) {
+                     ReplayShareSheet(
+                         summary = summary,
+-                        holder = account?.name.orEmpty(),
++                        holder = account?.name ?: localName,
+                         memberSince = replay.memberSince,
+                         page = replaySharePage,
+                         onDismiss = { showReplayShare = false },
+@@ -5426,6 +5448,17 @@ private fun BitChordApp(
+             )
+         }
+ 
++        // ---- The on-device profile: name, photo and colour ----
++        if (showProfileSheet) {
++            com.music.bitchord.ui.components.ProfileSheet(
++                onDismiss = { showProfileSheet = false },
++                onOpenSettings = {
++                    showProfileSheet = false
++                    navigator.push(AppRoute.Settings)
++                },
++            )
++        }
++
+         // ---- Add music straight into an on-device playlist ----
+         addMusicTarget?.let { browseId ->
+             val current = localPlaylists.firstOrNull { it.browseId == browseId }
+@@ -5906,7 +5939,7 @@ private fun BitChordApp(
+             OnboardingScreen(
+                 signedIn = signedIn,
+                 initialName = remember {
+-                    ListenTogether.nickname().ifBlank { account?.name.orEmpty() }
++                    ListenTogether.nickname().ifBlank { account?.name ?: localName }
+                 },
+                 onNameChosen = ListenTogether::setNickname,
+                 onSignIn = { webSession = WebSessionMode.SIGN_IN },
+diff --git a/app/src/main/java/com/music/bitchord/data/settings/AppSettings.kt b/app/src/main/java/com/music/bitchord/data/settings/AppSettings.kt
+index 53f1189..49f9eca 100644
+--- a/app/src/main/java/com/music/bitchord/data/settings/AppSettings.kt
++++ b/app/src/main/java/com/music/bitchord/data/settings/AppSettings.kt
+@@ -287,6 +287,16 @@ object AppSettings {
+      */
+     val exportDownloads = MutableStateFlow(false)
+ 
++    /**
++     * Where downloads are kept: internal, external (Music/Verso) or both.
++     * [exportDownloads] stays as the "external is the primary place" flag the
++     * download code was written against; it is true only for EXTERNAL.
++     */
++    val downloadStorage = MutableStateFlow(DownloadStorage.INTERNAL)
++
++    /** Whether a file also has to be one the shared Music folder accepts. */
++    fun writesShared(): Boolean = downloadStorage.value != DownloadStorage.INTERNAL
++
+     /**
+      * Check the playlists downloaded whole for newly added songs and download
+      * them, in the background. Off by default: it spends data and storage
+@@ -1146,6 +1156,7 @@ object AppSettings {
+         this.authStore = authStore
+         moveSecretsOutOfSettings()
+         com.music.bitchord.data.spotify.LocalPlaylistStore.init(context)
++        LocalProfile.init(context)
+         com.music.bitchord.data.OfflinePlaylists.init(
+             context,
+             likedTitle = context.getString(com.music.bitchord.R.string.auto_liked),
+@@ -1250,7 +1261,10 @@ object AppSettings {
+         migrateDownloadQuality()
+         downloadQuality.value = readDownloadQuality()
+         wifiOnlyDownloads.value = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, true)
+-        exportDownloads.value = prefs.getBoolean(KEY_EXPORT_DOWNLOADS, false)
++        downloadStorage.value = prefs.getString(KEY_DOWNLOAD_STORAGE, null)
++            ?.let { stored -> runCatching { DownloadStorage.valueOf(stored) }.getOrNull() }
++            ?: if (prefs.getBoolean(KEY_EXPORT_DOWNLOADS, false)) DownloadStorage.EXTERNAL else DownloadStorage.INTERNAL
++        exportDownloads.value = downloadStorage.value == DownloadStorage.EXTERNAL
+         syncDownloadedPlaylists.value = prefs.getBoolean(KEY_SYNC_DOWNLOADED_PLAYLISTS, false)
+         downloadLikedSongs.value = prefs.getBoolean(KEY_DOWNLOAD_LIKED_SONGS, false)
+         crossfadeSeconds.value = prefs.getInt(KEY_CROSSFADE, 0)
+@@ -2339,8 +2353,16 @@ object AppSettings {
+     }
+ 
+     fun setExportDownloads(value: Boolean) {
+-        exportDownloads.value = value
+-        prefs.edit().putBoolean(KEY_EXPORT_DOWNLOADS, value).apply()
++        setDownloadStorage(if (value) DownloadStorage.EXTERNAL else DownloadStorage.INTERNAL)
++    }
++
++    fun setDownloadStorage(mode: DownloadStorage) {
++        downloadStorage.value = mode
++        exportDownloads.value = mode == DownloadStorage.EXTERNAL
++        prefs.edit()
++            .putString(KEY_DOWNLOAD_STORAGE, mode.name)
++            .putBoolean(KEY_EXPORT_DOWNLOADS, mode == DownloadStorage.EXTERNAL)
++            .apply()
+     }
+ 
+     fun setSyncDownloadedPlaylists(value: Boolean) {
+@@ -2844,6 +2866,7 @@ object AppSettings {
+     private const val KEY_QUALITY_DOWNLOAD = "audio_quality_download"
+     private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
+     private const val KEY_EXPORT_DOWNLOADS = "export_downloads"
++    private const val KEY_DOWNLOAD_STORAGE = "download_storage"
+     private const val KEY_SYNC_DOWNLOADED_PLAYLISTS = "sync_downloaded_playlists"
+     private const val KEY_DOWNLOAD_LIKED_SONGS = "download_liked_songs"
+     private const val KEY_CROSSFADE = "crossfade_seconds"
+diff --git a/app/src/main/java/com/music/bitchord/data/settings/DownloadStorage.kt b/app/src/main/java/com/music/bitchord/data/settings/DownloadStorage.kt
+new file mode 100644
+index 0000000..c5e7f53
+--- /dev/null
++++ b/app/src/main/java/com/music/bitchord/data/settings/DownloadStorage.kt
+@@ -0,0 +1,13 @@
++package com.music.bitchord.data.settings
++
++/** Where a download is kept. */
++enum class DownloadStorage(val label: String, val detail: String) {
++    /** The app's own storage, `files/downloads`. Gone when the app is uninstalled. */
++    INTERNAL("Internal", "App storage (files/downloads). Removed when the app is uninstalled."),
++
++    /** The shared Music folder, `Music/Verso`; nothing is kept internally. */
++    EXTERNAL("External", "Music/Verso, a folder other apps can see. Internal copies are removed."),
++
++    /** A copy in each, so a download survives an uninstall. */
++    BOTH("Both", "A copy in each place, so downloads survive an uninstall."),
++}
+diff --git a/app/src/main/java/com/music/bitchord/data/settings/LocalProfile.kt b/app/src/main/java/com/music/bitchord/data/settings/LocalProfile.kt
+new file mode 100644
+index 0000000..b755877
+--- /dev/null
++++ b/app/src/main/java/com/music/bitchord/data/settings/LocalProfile.kt
+@@ -0,0 +1,95 @@
++package com.music.bitchord.data.settings
++
++import android.content.Context
++import android.content.SharedPreferences
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.net.Uri
++import kotlinx.coroutines.flow.MutableStateFlow
++import java.io.File
++
++/**
++ * Who the listener is on this device, without an account: a name, a photo and
++ * a colour. Shown in the top bar, on the Replay cards and in the profile sheet.
++ *
++ * Kept on the device only. The photo is copied into the app's own storage, so
++ * it keeps working after the gallery picker's temporary access has ended.
++ */
++object LocalProfile {
++
++    private const val PREFS = "verso_profile"
++    private const val KEY_NAME = "name"
++    private const val KEY_PHOTO = "photo"
++    private const val KEY_COLOR = "color"
++    private const val MAX_NAME = 30
++    private const val PHOTO_SIDE = 512
++
++    /** The colours the initial's circle can take. */
++    val COLORS: List<Long> = listOf(
++        0xFF5E5CE6, 0xFF0A84FF, 0xFF30B0C7, 0xFF32D74B,
++        0xFFFFD60A, 0xFFFF9F0A, 0xFFFF375F, 0xFFBF5AF2,
++    )
++
++    private lateinit var prefs: SharedPreferences
++
++    val name = MutableStateFlow("")
++
++    /** A `file://` uri of the photo, or null. A new photo is a new file, so a new string. */
++    val photo = MutableStateFlow<String?>(null)
++    val colorIndex = MutableStateFlow(0)
++
++    fun init(context: Context) {
++        prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++        name.value = prefs.getString(KEY_NAME, "").orEmpty()
++        colorIndex.value = prefs.getInt(KEY_COLOR, 0).coerceIn(0, COLORS.lastIndex)
++        photo.value = prefs.getString(KEY_PHOTO, null)?.takeIf { stored ->
++            Uri.parse(stored).path?.let { File(it).exists() } == true
++        }
++    }
++
++    fun setName(value: String) {
++        val trimmed = value.take(MAX_NAME)
++        name.value = trimmed
++        if (::prefs.isInitialized) prefs.edit().putString(KEY_NAME, trimmed).apply()
++    }
++
++    fun setColor(index: Int) {
++        val safe = index.coerceIn(0, COLORS.lastIndex)
++        colorIndex.value = safe
++        if (::prefs.isInitialized) prefs.edit().putInt(KEY_COLOR, safe).apply()
++    }
++
++    /** Copies [source] in as a square photo. Call off the main thread. */
++    fun setPhoto(context: Context, source: Uri): Boolean = runCatching {
++        val resolver = context.contentResolver
++        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++        resolver.openInputStream(source)?.use { BitmapFactory.decodeStream(it, null, bounds) }
++        var sample = 1
++        while (bounds.outWidth / sample > PHOTO_SIDE * 2 && bounds.outHeight / sample > PHOTO_SIDE * 2) sample *= 2
++        val decoded = resolver.openInputStream(source)?.use {
++            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
++        } ?: error("Could not read the picture")
++        val side = minOf(decoded.width, decoded.height)
++        val square = Bitmap.createBitmap(
++            decoded, (decoded.width - side) / 2, (decoded.height - side) / 2, side, side,
++        )
++        val scaled = if (side > PHOTO_SIDE) Bitmap.createScaledBitmap(square, PHOTO_SIDE, PHOTO_SIDE, true) else square
++        val folder = File(context.filesDir, "profile").apply { mkdirs() }
++        val file = File(folder, "photo-${System.currentTimeMillis()}.jpg")
++        file.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 90, it) }
++        removeFile(photo.value)
++        photo.value = Uri.fromFile(file).toString()
++        prefs.edit().putString(KEY_PHOTO, photo.value).apply()
++        true
++    }.getOrDefault(false)
++
++    fun clearPhoto() {
++        removeFile(photo.value)
++        photo.value = null
++        if (::prefs.isInitialized) prefs.edit().remove(KEY_PHOTO).apply()
++    }
++
++    private fun removeFile(uri: String?) {
++        uri?.let { Uri.parse(it).path }?.let { File(it).delete() }
++    }
++}
+diff --git a/app/src/main/java/com/music/bitchord/download/DownloadLocations.kt b/app/src/main/java/com/music/bitchord/download/DownloadLocations.kt
+new file mode 100644
+index 0000000..f0f6a9f
+--- /dev/null
++++ b/app/src/main/java/com/music/bitchord/download/DownloadLocations.kt
+@@ -0,0 +1,194 @@
++package com.music.bitchord.download
++
++import android.content.ContentUris
++import android.content.Context
++import android.os.Build
++import android.os.Handler
++import android.os.Looper
++import android.provider.MediaStore
++import android.util.Log
++import android.widget.Toast
++import androidx.core.net.toUri
++import com.music.bitchord.data.model.Song
++import com.music.bitchord.data.settings.DownloadStorage
++import com.music.bitchord.data.spotify.LocalPlaylistStore
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import java.io.File
++import java.util.concurrent.atomic.AtomicBoolean
++
++/**
++ * Where downloads live, and getting them back.
++ *
++ *  - [move] carries the downloads already on the device over to a newly
++ *    chosen [DownloadStorage].
++ *  - [adoptFromMusic] re-links files left in `Music/Verso` to the songs the app
++ *    knows, so that after a reinstall they read as downloads rather than as
++ *    local music.
++ */
++object DownloadLocations {
++
++    private const val TAG = "Verso"
++
++    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++    private val moving = AtomicBoolean(false)
++
++    // ---- Changing where downloads are kept ----------------------------------
++
++    fun moveAsync(context: Context, mode: DownloadStorage) {
++        val app = context.applicationContext
++        scope.launch {
++            val changed = move(app, mode)
++            if (changed > 0) toast(app, "Moved $changed downloads")
++        }
++    }
++
++    /**
++     * Brings every recorded download into line with [mode] and returns how many
++     * files were copied or moved.
++     *
++     * A file is copied first, the record is pointed at the copy, and only then
++     * is the old one deleted — so a failure part-way leaves a download in one
++     * place or the other, never in neither. Offline packages and formats the
++     * shared Music folder refuses (WebM) stay where they are.
++     */
++    suspend fun move(context: Context, mode: DownloadStorage): Int = withContext(Dispatchers.IO) {
++        if (!moving.compareAndSet(false, true)) return@withContext 0
++        try {
++            var changed = 0
++            Downloads.saved.value.values.toSet().forEach { recorded ->
++                val uri = recorded.toUri()
++                if (uri.scheme == "file" && uri.path?.contains("/offline-hls/") == true) return@forEach
++                val name = DownloadStore.displayName(context, uri) ?: return@forEach
++                val mime = DownloadStore.mimeTypeFor(name)
++                val isPrivate = DownloadStore.isPrivate(context, uri)
++                when (mode) {
++                    DownloadStorage.EXTERNAL -> if (isPrivate && mime != null) {
++                        val copy = DownloadStore.copyTo(context, uri, name, mime, shared = true)
++                        if (copy != null) {
++                            Downloads.repoint(recorded, copy.toString())
++                            DownloadStore.delete(context, uri)
++                            changed++
++                        }
++                    }
++                    DownloadStorage.INTERNAL -> if (!isPrivate) {
++                        val copy = DownloadStore.copyTo(
++                            context, uri, name, mime ?: "application/octet-stream", shared = false,
++                        )
++                        if (copy != null) {
++                            Downloads.repoint(recorded, copy.toString())
++                            DownloadStore.delete(context, uri)
++                            changed++
++                        }
++                    }
++                    DownloadStorage.BOTH -> if (isPrivate) {
++                        if (mime != null && DownloadStore.existing(context, name, shared = true) == null &&
++                            DownloadStore.mirrorToShared(context, uri)
++                        ) changed++
++                    } else {
++                        // The record belongs in private storage in this mode; the
++                        // shared file stays as the second copy.
++                        val copy = DownloadStore.copyTo(
++                            context, uri, name, mime ?: "application/octet-stream", shared = false,
++                        )
++                        if (copy != null) {
++                            Downloads.repoint(recorded, copy.toString())
++                            changed++
++                        }
++                    }
++                }
++            }
++            changed
++        } finally {
++            moving.set(false)
++        }
++    }
++
++    // ---- Getting downloads back after a reinstall ---------------------------
++
++    fun scanAsync(context: Context) {
++        val app = context.applicationContext
++        scope.launch {
++            val found = adoptFromMusic(app)
++            toast(app, if (found > 0) "Found $found downloads in Music/Verso" else "No new downloads found in Music/Verso")
++        }
++    }
++
++    /**
++     * Records the files in `Music/Verso` as downloads of the songs in the
++     * on-device playlists, and returns how many were.
++     *
++     * The app's record of what it downloaded dies with an uninstall, but the
++     * files do not; they are matched back by file name (artist and title, as
++     * [DownloadStore.fileNameFor] writes them) or, failing that, by the title
++     * and artist tags. A file is only taken when exactly one known song fits,
++     * and a song already recorded is left alone.
++     *
++     * Reading files a previous install made needs the same audio permission as
++     * the Local music page; without it the query simply finds nothing.
++     */
++    suspend fun adoptFromMusic(context: Context): Int = withContext(Dispatchers.IO) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext 0
++        val recorded = Downloads.saved.value
++        val claimed = recorded.values.toSet()
++        val candidates = LocalPlaylistStore.playlists.value
++            .flatMap { it.songs }
++            .distinctBy { it.videoId }
++            .filter { it.videoId !in recorded }
++        if (candidates.isEmpty()) return@withContext 0
++
++        val byStem = HashMap<String, Song?>()
++        val byTags = HashMap<String, Song?>()
++        candidates.forEach { song ->
++            val stem = DownloadStore.fileNameFor(song, "m4a").removeSuffix(".m4a")
++            // A key two different songs share is poisoned: null says "ambiguous".
++            byStem[normal(stem)] = if (byStem.containsKey(normal(stem))) null else song
++            val tagKey = normal(song.artist) + "|" + normal(song.title)
++            byTags[tagKey] = if (byTags.containsKey(tagKey)) null else song
++        }
++
++        var adopted = 0
++        val taken = HashSet<String>()
++        runCatching {
++            context.contentResolver.query(
++                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
++                arrayOf(
++                    MediaStore.MediaColumns._ID,
++                    MediaStore.MediaColumns.DISPLAY_NAME,
++                    MediaStore.Audio.Media.TITLE,
++                    MediaStore.Audio.Media.ARTIST,
++                ),
++                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
++                arrayOf("%${DownloadStore.FOLDER}%"),
++                null,
++            )?.use { cursor ->
++                while (cursor.moveToNext()) {
++                    val uri = ContentUris.withAppendedId(
++                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
++                        cursor.getLong(0),
++                    )
++                    if (uri.toString() in claimed) continue
++                    val file = cursor.getString(1).orEmpty()
++                    val stem = file.substringBeforeLast('.').replace(Regex("""\s\(\d+\)$"""), "")
++                    val tags = normal(cursor.getString(3).orEmpty()) + "|" + normal(cursor.getString(2).orEmpty())
++                    val song = byStem[normal(stem)] ?: byTags[tags] ?: continue
++                    if (!taken.add(song.videoId)) continue
++                    Downloads.adoptExisting(song, uri)
++                    adopted++
++                }
++            }
++        }.onFailure { Log.w(TAG, "scan of Music/${DownloadStore.FOLDER} failed: ${it.message}") }
++        adopted
++    }
++
++    private fun normal(text: String): String = text.lowercase().filter { it.isLetterOrDigit() }
++
++    private fun toast(context: Context, message: String) {
++        Handler(Looper.getMainLooper()).post {
++            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
++        }
++    }
++}
+diff --git a/app/src/main/java/com/music/bitchord/download/DownloadStore.kt b/app/src/main/java/com/music/bitchord/download/DownloadStore.kt
+index ef26d99..603e9fa 100644
+--- a/app/src/main/java/com/music/bitchord/download/DownloadStore.kt
++++ b/app/src/main/java/com/music/bitchord/download/DownloadStore.kt
+@@ -10,6 +10,7 @@ import android.os.StatFs
+ import android.provider.MediaStore
+ import com.music.bitchord.data.DebugLog as Log
+ import com.music.bitchord.data.settings.AppSettings
++import com.music.bitchord.data.settings.DownloadStorage
+ import androidx.annotation.RequiresApi
+ import com.music.bitchord.data.model.Song
+ import java.io.File
+@@ -90,22 +91,29 @@ object DownloadStore {
+      * the other. The reservation closes the gap between choosing and writing,
+      * and is released by [Pending.commit] or [Pending.abort].
+      */
+-    fun reserveAndBegin(context: Context, baseName: String, mimeType: String): Pending = synchronized(nameLock) {
++    fun reserveAndBegin(
++        context: Context,
++        baseName: String,
++        mimeType: String,
++        shared: Boolean = AppSettings.exportDownloads.value,
++    ): Pending = synchronized(nameLock) {
+         val dot = baseName.lastIndexOf('.')
+         val stem = if (dot > 0) baseName.substring(0, dot) else baseName
+         val extension = if (dot > 0) baseName.substring(dot) else ""
+         var candidate = baseName
+         var suffix = 2
+-        while (candidate in reservedNames || existing(context, candidate) != null) {
++        // Keyed by place as well as name: the same name may be in use in both.
++        while ("$shared:$candidate" in reservedNames || existing(context, candidate, shared) != null) {
+             candidate = "$stem (${suffix++})$extension"
+         }
+-        reservedNames += candidate
++        val reservation = "$shared:$candidate"
++        reservedNames += reservation
+         try {
+-            begin(context, candidate, mimeType).also { pending ->
+-                pending.releaseReservation = { synchronized(nameLock) { reservedNames.remove(candidate) } }
++            begin(context, candidate, mimeType, shared).also { pending ->
++                pending.releaseReservation = { synchronized(nameLock) { reservedNames.remove(reservation) } }
+             }
+         } catch (t: Throwable) {
+-            reservedNames.remove(candidate)
++            reservedNames.remove(reservation)
+             throw t
+         }
+     }
+@@ -263,8 +271,8 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
+      * taps download twice gets two copies rather than being told they already
+      * have one.
+      */
+-    fun existing(context: Context, name: String): Uri? =
+-        if (!AppSettings.exportDownloads.value) {
++    fun existing(context: Context, name: String, shared: Boolean = AppSettings.exportDownloads.value): Uri? =
++        if (!shared) {
+             privateFile(context, name).takeIf { it.exists() }?.let(Uri::fromFile)
+         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+             mediaStoreEntry(context, name)
+@@ -303,7 +311,70 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
+         context.contentResolver.openFileDescriptor(uri, "r")?.use { true } == true
+     }.getOrDefault(false)
+ 
+-    fun delete(context: Context, uri: Uri): Boolean = runCatching {
++    fun delete(context: Context, uri: Uri): Boolean {
++        val removed = deleteRaw(context, uri)
++        // With both places in use, the second copy goes with the first.
++        if (AppSettings.downloadStorage.value == DownloadStorage.BOTH && isPrivate(context, uri)) {
++            uri.lastPathSegment?.let { name ->
++                existing(context, name, shared = true)?.let { deleteRaw(context, it) }
++            }
++        }
++        return removed
++    }
++
++    /** Whether [uri] is a download file kept in this app's own storage. */
++    fun isPrivate(context: Context, uri: Uri): Boolean = uri.scheme == "file" && runCatching {
++        File(uri.path ?: return@runCatching false).parentFile?.canonicalPath ==
++            File(context.filesDir, "downloads").canonicalPath
++    }.getOrDefault(false)
++
++    /** The file name [uri] answers to, or null when it can't be read. */
++    fun displayName(context: Context, uri: Uri): String? = runCatching {
++        if (uri.scheme == "file") {
++            uri.lastPathSegment
++        } else {
++            context.contentResolver.query(
++                uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null,
++            )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
++        }
++    }.getOrNull()
++
++    /** The audio MIME type the shared Music folder takes for [name], or null when it takes none. */
++    fun mimeTypeFor(name: String): String? = when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
++        "m4a", "mp4", "aac" -> "audio/mp4"
++        "mp3" -> "audio/mpeg"
++        "flac" -> "audio/flac"
++        "ogg", "opus" -> "audio/ogg"
++        "wav" -> "audio/wav"
++        else -> null
++    }
++
++    /** A copy of [from] filed as [name] in the private or shared place, or null when it could not be made. */
++    fun copyTo(context: Context, from: Uri, name: String, mimeType: String, shared: Boolean): Uri? {
++        val pending = runCatching { reserveAndBegin(context, name, mimeType, shared) }
++            .onFailure { Log.w(TAG, "could not start a copy of $name: ${it.message}") }
++            .getOrNull() ?: return null
++        return try {
++            val input = context.contentResolver.openInputStream(from) ?: error("Could not read $from")
++            input.use { source -> pending.openStream().use { sink -> source.copyTo(sink) } }
++            pending.commit()
++        } catch (t: Throwable) {
++            Log.w(TAG, "copy of $name failed: ${t.message}")
++            pending.abort()
++            null
++        }
++    }
++
++    /** Puts a second copy of a private download in the shared Music folder. */
++    fun mirrorToShared(context: Context, uri: Uri): Boolean {
++        if (!isPrivate(context, uri)) return false
++        val name = uri.lastPathSegment ?: return false
++        val mime = mimeTypeFor(name) ?: return false
++        if (existing(context, name, shared = true) != null) return true
++        return copyTo(context, uri, name, mime, shared = true) != null
++    }
++
++    private fun deleteRaw(context: Context, uri: Uri): Boolean = runCatching {
+         if (uri.scheme == "file") {
+             uri.path?.let { path ->
+                 val file = File(path)
+@@ -399,9 +470,14 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
+      *   made — a failure worth surfacing, since every one of them means the
+      *   download cannot start rather than that it might not finish.
+      */
+-    fun begin(context: Context, name: String, mimeType: String): Pending {
+-        requireFreeSpace(StatFs(freeSpacePath(context)).availableBytes, MIN_FREE_BYTES)
+-        if (!AppSettings.exportDownloads.value) {
++    fun begin(
++        context: Context,
++        name: String,
++        mimeType: String,
++        shared: Boolean = AppSettings.exportDownloads.value,
++    ): Pending {
++        requireFreeSpace(StatFs(freeSpacePath(context, shared)).availableBytes, MIN_FREE_BYTES)
++        if (!shared) {
+             val target = privateFile(context, name)
+             val folder = target.parentFile ?: error("No download folder")
+             if (!folder.exists() && !folder.mkdirs()) error("Could not create ${folder.path}")
+@@ -530,8 +606,8 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
+         return removed
+     }
+ 
+-    private fun freeSpacePath(context: Context): String =
+-        if (AppSettings.exportDownloads.value) {
++    private fun freeSpacePath(context: Context, shared: Boolean = AppSettings.exportDownloads.value): String =
++        if (shared) {
+             @Suppress("DEPRECATION")
+             Environment.getExternalStorageDirectory().path
+         } else {
+diff --git a/app/src/main/java/com/music/bitchord/download/Downloads.kt b/app/src/main/java/com/music/bitchord/download/Downloads.kt
+index c902c4c..519e7f8 100644
+--- a/app/src/main/java/com/music/bitchord/download/Downloads.kt
++++ b/app/src/main/java/com/music/bitchord/download/Downloads.kt
+@@ -18,6 +18,7 @@ import androidx.work.WorkManager
+ import com.music.bitchord.data.innertube.StreamResolver
+ import com.music.bitchord.data.model.Song
+ import com.music.bitchord.data.settings.AppSettings
++import com.music.bitchord.data.settings.DownloadStorage
+ import com.music.bitchord.data.settings.DownloadQuality
+ import com.music.bitchord.data.sources.SourceRegistry
+ import com.music.bitchord.data.sources.SourceResolver
+@@ -556,6 +557,19 @@ object Downloads {
+         deleted
+     }
+ 
++    /** Record a file that is already on the device as the download of [song]. */
++    fun adoptExisting(song: Song, uri: Uri) {
++        remember(song, song, uri)
++    }
++
++    /** Point every record of [oldUri] at [newUri], once a download has been moved. */
++    fun repoint(oldUri: String, newUri: String) {
++        record(
++            saved = { map -> map.mapValues { (_, value) -> if (value == oldUri) newUri else value } },
++            meta = { map -> map.mapValues { (_, saved) -> if (saved.uri == oldUri) saved.copy(uri = newUri) else saved } },
++        )
++    }
++
+     private fun forget(videoId: String) {
+         record(saved = { it - videoId }, meta = { it - videoId })
+     }
+@@ -1429,6 +1443,10 @@ object Downloads {
+                 val savedUri = destination.commit()
+                 pending = null
+                 remember(song, track, savedUri, route.downloadFormat, artworkUri)
++                // "Both": the private file is the record; this is the second copy.
++                if (AppSettings.downloadStorage.value == DownloadStorage.BOTH) {
++                    DownloadStore.mirrorToShared(context, savedUri)
++                }
+                 DownloadSession.done(id)
+                 clear(id)
+                 Log.d(TAG, "saved $name")
+@@ -1516,7 +1534,7 @@ object Downloads {
+         // MediaStore.Audio refuses audio/webm on affected Android versions.
+         // Keep Opus for app-private downloads, but pin exported downloads to
+         // AAC-in-MP4 for both the initial resolve and any mid-transfer retry.
+-        val requireM4a = AppSettings.exportDownloads.value
++        val requireM4a = AppSettings.writesShared()
+         val stream = StreamResolver.resolveForDownload(track.videoId, quality.maxKbps, requireM4a)
+         return Route(
+             extension = stream.downloadExtension,
+@@ -1606,7 +1624,7 @@ object Downloads {
+      * [routeFor] gives.
+      */
+     private fun cachedRoute(copy: AudioCache.CompleteCopy): Route? {
+-        if (copy.extension == "webm" && AppSettings.exportDownloads.value) return null
++        if (copy.extension == "webm" && AppSettings.writesShared()) return null
+         return Route(
+             extension = copy.extension,
+             mimeType = copy.mimeType,
+@@ -1726,7 +1744,7 @@ object Downloads {
+             Log.d(TAG, "${stream.format.summary}: not a file a download can keep; passing")
+             return null
+         }
+-        val export = AppSettings.exportDownloads.value
++        val export = AppSettings.writesShared()
+         return when (probe) {
+             is Downloader.Probe.Manifest -> {
+                 val assembles = DownloadStore.storable(stream.format.codec)?.extension in ManifestFile.EXTENSIONS
+diff --git a/app/src/main/java/com/music/bitchord/download/PlaylistSync.kt b/app/src/main/java/com/music/bitchord/download/PlaylistSync.kt
+index e020799..8129719 100644
+--- a/app/src/main/java/com/music/bitchord/download/PlaylistSync.kt
++++ b/app/src/main/java/com/music/bitchord/download/PlaylistSync.kt
+@@ -360,7 +360,7 @@ object PlaylistSync {
+      * ask for, and every track would fail for the want of it.
+      */
+     private fun storageWritable(context: Context): Boolean =
+-        !AppSettings.exportDownloads.value || !DownloadStore.needsLegacyPermission() ||
++        !AppSettings.writesShared() || !DownloadStore.needsLegacyPermission() ||
+             ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+             PackageManager.PERMISSION_GRANTED
+ 
+diff --git a/app/src/main/java/com/music/bitchord/ui/components/FrostedTopBar.kt b/app/src/main/java/com/music/bitchord/ui/components/FrostedTopBar.kt
+index 1806f24..5ebbe5f 100644
+--- a/app/src/main/java/com/music/bitchord/ui/components/FrostedTopBar.kt
++++ b/app/src/main/java/com/music/bitchord/ui/components/FrostedTopBar.kt
+@@ -67,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.Dp
+ import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
+ import androidx.compose.ui.unit.max
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import coil3.compose.AsyncImage
+@@ -529,6 +530,11 @@ fun TopBarAccountButton(
+     onClick: () -> Unit,
+     onSwipeProfile: ((forward: Boolean) -> Boolean)? = null,
+     modifier: Modifier = Modifier,
++    /** The on-device profile's photo, used while there is no account photo. */
++    localPhoto: String? = null,
++    /** The on-device profile's initial, drawn on [tint] when there is no photo at all. */
++    initial: String? = null,
++    tint: Color? = null,
+ ) {
+     val translation = remember { Animatable(0f) }
+     val scope = rememberCoroutineScope()
+@@ -553,7 +559,7 @@ fun TopBarAccountButton(
+                 )
+             },
+     ) {
+-        val photo = account?.thumbnailUrl
++        val photo = account?.thumbnailUrl ?: localPhoto
+         if (photo != null) {
+             AsyncImage(
+                 model = photo,
+@@ -569,16 +575,25 @@ fun TopBarAccountButton(
+                 modifier = Modifier
+                     .size(AVATAR_SIZE)
+                     .clip(CircleShape)
+-                    .background(MaterialTheme.colorScheme.surfaceVariant)
++                    .background(tint?.takeIf { initial != null } ?: MaterialTheme.colorScheme.surfaceVariant)
+                     .thumbnailBorder(CircleShape),
+                 contentAlignment = Alignment.Center,
+             ) {
+-                Icon(
+-                    Icons.Rounded.Person,
+-                    contentDescription = stringResource(R.string.switch_account),
+-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+-                    modifier = Modifier.size(18.dp),
+-                )
++                if (initial != null && account == null) {
++                    Text(
++                        text = initial,
++                        color = Color.White,
++                        fontSize = 15.sp,
++                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
++                    )
++                } else {
++                    Icon(
++                        Icons.Rounded.Person,
++                        contentDescription = stringResource(R.string.switch_account),
++                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
++                        modifier = Modifier.size(18.dp),
++                    )
++                }
+             }
+         }
+     }
+diff --git a/app/src/main/java/com/music/bitchord/ui/components/ProfileSheet.kt b/app/src/main/java/com/music/bitchord/ui/components/ProfileSheet.kt
+new file mode 100644
+index 0000000..3992103
+--- /dev/null
++++ b/app/src/main/java/com/music/bitchord/ui/components/ProfileSheet.kt
+@@ -0,0 +1,200 @@
++package com.music.bitchord.ui.components
++
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.PickVisualMediaRequest
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.text.BasicTextField
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.rounded.Person
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.Icon
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.ModalBottomSheet
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.SolidColor
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import coil3.compose.AsyncImage
++import com.music.bitchord.data.settings.LocalProfile
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++
++/**
++ * The listener's own profile, for when there is no account: a name, a photo
++ * and a colour, all kept on this device. Opened from the avatar in the top
++ * bar; Settings is one row down.
++ */
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++fun ProfileSheet(
++    onDismiss: () -> Unit,
++    onOpenSettings: () -> Unit,
++) {
++    val context = LocalContext.current
++    val scope = rememberCoroutineScope()
++    val savedName by LocalProfile.name.collectAsStateWithLifecycle()
++    val photo by LocalProfile.photo.collectAsStateWithLifecycle()
++    val colorIndex by LocalProfile.colorIndex.collectAsStateWithLifecycle()
++    var text by remember { mutableStateOf(savedName) }
++    val accent = Color(LocalProfile.COLORS[colorIndex.coerceIn(0, LocalProfile.COLORS.lastIndex)])
++    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { picked ->
++        if (picked != null) scope.launch(Dispatchers.IO) { LocalProfile.setPhoto(context, picked) }
++    }
++
++    ModalBottomSheet(
++        onDismissRequest = onDismiss,
++        containerColor = MaterialTheme.colorScheme.background,
++    ) {
++        Column(
++            modifier = Modifier
++                .fillMaxWidth()
++                .padding(horizontal = 22.dp)
++                .padding(bottom = 28.dp),
++            horizontalAlignment = Alignment.CenterHorizontally,
++        ) {
++            Box(
++                modifier = Modifier
++                    .size(96.dp)
++                    .clip(CircleShape)
++                    .background(accent)
++                    .clickable {
++                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
++                    },
++                contentAlignment = Alignment.Center,
++            ) {
++                val initial = text.trim().firstOrNull()?.uppercaseChar()?.toString()
++                when {
++                    photo != null -> AsyncImage(
++                        model = photo,
++                        contentDescription = null,
++                        contentScale = ContentScale.Crop,
++                        modifier = Modifier.size(96.dp),
++                    )
++                    initial != null -> Text(
++                        text = initial,
++                        color = Color.White,
++                        fontSize = 40.sp,
++                        fontWeight = FontWeight.Bold,
++                    )
++                    else -> Icon(
++                        Icons.Rounded.Person,
++                        contentDescription = null,
++                        tint = Color.White,
++                        modifier = Modifier.size(48.dp),
++                    )
++                }
++            }
++            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
++                TextButton(onClick = {
++                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
++                }) { Text("Choose photo") }
++                if (photo != null) {
++                    TextButton(onClick = { LocalProfile.clearPhoto() }) { Text("Remove photo") }
++                }
++            }
++
++            Spacer(Modifier.height(8.dp))
++            Text(
++                text = "Name",
++                style = MaterialTheme.typography.labelLarge,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++                modifier = Modifier.fillMaxWidth(),
++            )
++            Spacer(Modifier.height(6.dp))
++            Box(
++                modifier = Modifier
++                    .fillMaxWidth()
++                    .clip(RoundedCornerShape(12.dp))
++                    .background(MaterialTheme.colorScheme.surfaceVariant)
++                    .padding(horizontal = 14.dp, vertical = 12.dp),
++            ) {
++                if (text.isEmpty()) {
++                    Text(
++                        text = "Your name",
++                        style = MaterialTheme.typography.bodyLarge,
++                        color = MaterialTheme.colorScheme.onSurfaceVariant,
++                    )
++                }
++                BasicTextField(
++                    value = text,
++                    onValueChange = {
++                        text = it.take(30)
++                        LocalProfile.setName(text)
++                    },
++                    singleLine = true,
++                    textStyle = MaterialTheme.typography.bodyLarge.copy(
++                        color = MaterialTheme.colorScheme.onBackground,
++                    ),
++                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
++                    modifier = Modifier.fillMaxWidth(),
++                )
++            }
++
++            Spacer(Modifier.height(18.dp))
++            Text(
++                text = "Colour",
++                style = MaterialTheme.typography.labelLarge,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++                modifier = Modifier.fillMaxWidth(),
++            )
++            Spacer(Modifier.height(8.dp))
++            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                LocalProfile.COLORS.forEachIndexed { index, value ->
++                    Box(
++                        modifier = Modifier
++                            .size(30.dp)
++                            .clip(CircleShape)
++                            .background(Color(value))
++                            .then(
++                                if (index == colorIndex) {
++                                    Modifier.border(2.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
++                                } else {
++                                    Modifier
++                                },
++                            )
++                            .clickable { LocalProfile.setColor(index) },
++                    )
++                }
++            }
++
++            Spacer(Modifier.height(18.dp))
++            Text(
++                text = "Kept on this device. Your name shows on your Replay cards.",
++                style = MaterialTheme.typography.bodySmall,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++                modifier = Modifier.fillMaxWidth(),
++            )
++            Spacer(Modifier.height(6.dp))
++            TextButton(onClick = onOpenSettings, modifier = Modifier.fillMaxWidth()) { Text("Open settings") }
++        }
++    }
++}
+diff --git a/app/src/main/java/com/music/bitchord/ui/screens/SettingsSheet.kt b/app/src/main/java/com/music/bitchord/ui/screens/SettingsSheet.kt
+index e109c6a..6782fe2 100644
+--- a/app/src/main/java/com/music/bitchord/ui/screens/SettingsSheet.kt
++++ b/app/src/main/java/com/music/bitchord/ui/screens/SettingsSheet.kt
+@@ -162,6 +162,8 @@ import com.music.bitchord.data.LocalMediaRepository
+ import com.music.bitchord.data.NerdStats
+ import com.music.bitchord.data.listentogether.ListenTogether
+ import com.music.bitchord.data.settings.AppSettings
++import com.music.bitchord.data.settings.DownloadStorage
++import com.music.bitchord.download.DownloadLocations
+ import com.music.bitchord.data.settings.OutputPcmMode
+ import com.music.bitchord.data.settings.BitPerfectMode
+ import com.music.bitchord.playback.AudioOutputStatus
+@@ -315,7 +317,7 @@ fun SettingsScreen(
+     val showCacheFolder by AppSettings.showCacheFolder.collectAsStateWithLifecycle()
+     val downloadQuality by AppSettings.downloadQuality.collectAsStateWithLifecycle()
+     val wifiOnlyDownloads by AppSettings.wifiOnlyDownloads.collectAsStateWithLifecycle()
+-    val exportDownloads by AppSettings.exportDownloads.collectAsStateWithLifecycle()
++    val downloadStorage by AppSettings.downloadStorage.collectAsStateWithLifecycle()
+     val syncDownloadedPlaylists by AppSettings.syncDownloadedPlaylists.collectAsStateWithLifecycle()
+     val downloadLikedSongs by AppSettings.downloadLikedSongs.collectAsStateWithLifecycle()
+     val stopOnTaskRemoved by AppSettings.stopOnTaskRemoved.collectAsStateWithLifecycle()
+@@ -674,13 +676,24 @@ fun SettingsScreen(
+                     badge = stringResource(R.string.blocking).takeIf { wifiOnlyDownloads && metered == true },
+                 )
+             }
+-            val exportDownloadsTitle = stringResource(R.string.export_compatible_downloads)
+-            row(exportDownloadsTitle, "music folder") {
+-                SettingsSubRow(
+-                    title = exportDownloadsTitle,
+-                    checked = exportDownloads,
+-                    onCheckedChange = AppSettings::setExportDownloads,
+-                    subtitle = "Music/Verso".takeIf { exportDownloads },
++            val downloadStorageTitle = stringResource(R.string.download_storage)
++            row(downloadStorageTitle, "internal", "external", "both", "music folder", "uninstall") {
++                SettingsRow(
++                    icon = SfIcons.Storage,
++                    title = downloadStorageTitle,
++                    subtitle = downloadStorage.detail,
++                    value = downloadStorage.label,
++                    onClick = { onOpenChoice(SettingsChoiceKind.DOWNLOAD_STORAGE) },
++                )
++            }
++            val findDownloadsTitle = "Find downloads in Music/Verso"
++            row(findDownloadsTitle, "scan", "recover", "reinstall", "local") {
++                val scanContext = LocalContext.current
++                SettingsRow(
++                    icon = SfIcons.Download,
++                    title = findDownloadsTitle,
++                    subtitle = "Re-link files left in Music/Verso to the songs in your playlists, after a reinstall.",
++                    onClick = { DownloadLocations.scanAsync(scanContext) },
+                 )
+             }
+             val syncPlaylistsTitle = stringResource(R.string.sync_downloaded_playlists)
+@@ -3448,6 +3461,7 @@ enum class SettingsChoiceKind(@param:StringRes val title: Int) {
+     AUDIO_QUALITY_WIFI(R.string.on_wifi),
+     AUDIO_QUALITY_CELLULAR(R.string.on_mobile_data),
+     DOWNLOAD_QUALITY(R.string.download_quality),
++    DOWNLOAD_STORAGE(R.string.download_storage),
+     AUTOMIX_PERFORMANCE(R.string.automix_performance),
+     BIT_PERFECT(R.string.bit_perfect_output),
+     FONT(R.string.font),
+@@ -3531,6 +3545,25 @@ fun SettingsChoicePage(
+                 }
+             }
+ 
++            SettingsChoiceKind.DOWNLOAD_STORAGE -> {
++                val selected by AppSettings.downloadStorage.collectAsStateWithLifecycle()
++                val storageContext = LocalContext.current
++                ChoiceGroup(
++                    options = DownloadStorage.entries,
++                    selected = selected,
++                    label = { it.label },
++                    detail = { it.detail },
++                    footer = "Changing this moves the downloads you already have. " +
++                        "Files in Music/Verso can be seen by other apps and are kept if Verso is uninstalled.",
++                ) { mode ->
++                    if (mode != selected) {
++                        AppSettings.setDownloadStorage(mode)
++                        DownloadLocations.moveAsync(storageContext, mode)
++                    }
++                    onChosen()
++                }
++            }
++
+             SettingsChoiceKind.AUTOMIX_PERFORMANCE -> {
+                 val selected by AppSettings.automixPerformanceMode.collectAsStateWithLifecycle()
+                 ChoiceGroup(
+diff --git a/app/src/main/java/com/music/bitchord/ui/screens/VersoBackup.kt b/app/src/main/java/com/music/bitchord/ui/screens/VersoBackup.kt
+index 754f13c..0acb41d 100644
+--- a/app/src/main/java/com/music/bitchord/ui/screens/VersoBackup.kt
++++ b/app/src/main/java/com/music/bitchord/ui/screens/VersoBackup.kt
+@@ -14,7 +14,7 @@ import org.json.JSONObject
+ import kotlin.system.exitProcess
+ 
+ // Settings and local playlists only. Account and cookie stores are left out.
+-private val backedUp = listOf("bitchord_settings", "bitchord_local_playlists", "bitchord_offline_playlists")
++private val backedUp = listOf("bitchord_settings", "bitchord_local_playlists", "bitchord_offline_playlists", "verso_profile")
+ 
+ private fun export(context: Context, uri: Uri) {
+     val root = JSONObject()
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 9a5458c..246dbd4 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1655,4 +1655,5 @@
+     <string name="connect_footer">Works on the same Wi-Fi or Ethernet network, on this phone\'s hotspot, and over USB tethering. A paired PC reconnects by itself, even after a restart or an IP address change.</string>
+     <string name="connect_download_pc">Download Verso for PC</string>
+     <string name="connect_download_pc_subtitle">The desktop app, free on GitHub</string>
++    <string name="download_storage" translatable="false">Download storage</string>
+ </resources>

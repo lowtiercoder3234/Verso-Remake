@@ -288,6 +288,16 @@ object AppSettings {
     val exportDownloads = MutableStateFlow(false)
 
     /**
+     * Where downloads are kept: internal, external (Music/Verso) or both.
+     * [exportDownloads] stays as the "external is the primary place" flag the
+     * download code was written against; it is true only for EXTERNAL.
+     */
+    val downloadStorage = MutableStateFlow(DownloadStorage.INTERNAL)
+
+    /** Whether a file also has to be one the shared Music folder accepts. */
+    fun writesShared(): Boolean = downloadStorage.value != DownloadStorage.INTERNAL
+
+    /**
      * Check the playlists downloaded whole for newly added songs and download
      * them, in the background. Off by default: it spends data and storage
      * without being asked each time. See [com.music.bitchord.download.PlaylistSync].
@@ -1146,6 +1156,7 @@ object AppSettings {
         this.authStore = authStore
         moveSecretsOutOfSettings()
         com.music.bitchord.data.spotify.LocalPlaylistStore.init(context)
+        LocalProfile.init(context)
         com.music.bitchord.data.OfflinePlaylists.init(
             context,
             likedTitle = context.getString(com.music.bitchord.R.string.auto_liked),
@@ -1250,7 +1261,10 @@ object AppSettings {
         migrateDownloadQuality()
         downloadQuality.value = readDownloadQuality()
         wifiOnlyDownloads.value = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, true)
-        exportDownloads.value = prefs.getBoolean(KEY_EXPORT_DOWNLOADS, false)
+        downloadStorage.value = prefs.getString(KEY_DOWNLOAD_STORAGE, null)
+            ?.let { stored -> runCatching { DownloadStorage.valueOf(stored) }.getOrNull() }
+            ?: if (prefs.getBoolean(KEY_EXPORT_DOWNLOADS, false)) DownloadStorage.EXTERNAL else DownloadStorage.INTERNAL
+        exportDownloads.value = downloadStorage.value == DownloadStorage.EXTERNAL
         syncDownloadedPlaylists.value = prefs.getBoolean(KEY_SYNC_DOWNLOADED_PLAYLISTS, false)
         downloadLikedSongs.value = prefs.getBoolean(KEY_DOWNLOAD_LIKED_SONGS, false)
         crossfadeSeconds.value = prefs.getInt(KEY_CROSSFADE, 0)
@@ -2339,8 +2353,16 @@ object AppSettings {
     }
 
     fun setExportDownloads(value: Boolean) {
-        exportDownloads.value = value
-        prefs.edit().putBoolean(KEY_EXPORT_DOWNLOADS, value).apply()
+        setDownloadStorage(if (value) DownloadStorage.EXTERNAL else DownloadStorage.INTERNAL)
+    }
+
+    fun setDownloadStorage(mode: DownloadStorage) {
+        downloadStorage.value = mode
+        exportDownloads.value = mode == DownloadStorage.EXTERNAL
+        prefs.edit()
+            .putString(KEY_DOWNLOAD_STORAGE, mode.name)
+            .putBoolean(KEY_EXPORT_DOWNLOADS, mode == DownloadStorage.EXTERNAL)
+            .apply()
     }
 
     fun setSyncDownloadedPlaylists(value: Boolean) {
@@ -2844,6 +2866,7 @@ object AppSettings {
     private const val KEY_QUALITY_DOWNLOAD = "audio_quality_download"
     private const val KEY_WIFI_ONLY_DOWNLOADS = "wifi_only_downloads"
     private const val KEY_EXPORT_DOWNLOADS = "export_downloads"
+    private const val KEY_DOWNLOAD_STORAGE = "download_storage"
     private const val KEY_SYNC_DOWNLOADED_PLAYLISTS = "sync_downloaded_playlists"
     private const val KEY_DOWNLOAD_LIKED_SONGS = "download_liked_songs"
     private const val KEY_CROSSFADE = "crossfade_seconds"

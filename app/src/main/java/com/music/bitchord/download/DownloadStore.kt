@@ -10,6 +10,7 @@ import android.os.StatFs
 import android.provider.MediaStore
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.DownloadStorage
 import androidx.annotation.RequiresApi
 import com.music.bitchord.data.model.Song
 import java.io.File
@@ -90,22 +91,29 @@ object DownloadStore {
      * the other. The reservation closes the gap between choosing and writing,
      * and is released by [Pending.commit] or [Pending.abort].
      */
-    fun reserveAndBegin(context: Context, baseName: String, mimeType: String): Pending = synchronized(nameLock) {
+    fun reserveAndBegin(
+        context: Context,
+        baseName: String,
+        mimeType: String,
+        shared: Boolean = AppSettings.exportDownloads.value,
+    ): Pending = synchronized(nameLock) {
         val dot = baseName.lastIndexOf('.')
         val stem = if (dot > 0) baseName.substring(0, dot) else baseName
         val extension = if (dot > 0) baseName.substring(dot) else ""
         var candidate = baseName
         var suffix = 2
-        while (candidate in reservedNames || existing(context, candidate) != null) {
+        // Keyed by place as well as name: the same name may be in use in both.
+        while ("$shared:$candidate" in reservedNames || existing(context, candidate, shared) != null) {
             candidate = "$stem (${suffix++})$extension"
         }
-        reservedNames += candidate
+        val reservation = "$shared:$candidate"
+        reservedNames += reservation
         try {
-            begin(context, candidate, mimeType).also { pending ->
-                pending.releaseReservation = { synchronized(nameLock) { reservedNames.remove(candidate) } }
+            begin(context, candidate, mimeType, shared).also { pending ->
+                pending.releaseReservation = { synchronized(nameLock) { reservedNames.remove(reservation) } }
             }
         } catch (t: Throwable) {
-            reservedNames.remove(candidate)
+            reservedNames.remove(reservation)
             throw t
         }
     }
@@ -263,8 +271,8 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
      * taps download twice gets two copies rather than being told they already
      * have one.
      */
-    fun existing(context: Context, name: String): Uri? =
-        if (!AppSettings.exportDownloads.value) {
+    fun existing(context: Context, name: String, shared: Boolean = AppSettings.exportDownloads.value): Uri? =
+        if (!shared) {
             privateFile(context, name).takeIf { it.exists() }?.let(Uri::fromFile)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             mediaStoreEntry(context, name)
@@ -303,7 +311,70 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
         context.contentResolver.openFileDescriptor(uri, "r")?.use { true } == true
     }.getOrDefault(false)
 
-    fun delete(context: Context, uri: Uri): Boolean = runCatching {
+    fun delete(context: Context, uri: Uri): Boolean {
+        val removed = deleteRaw(context, uri)
+        // With both places in use, the second copy goes with the first.
+        if (AppSettings.downloadStorage.value == DownloadStorage.BOTH && isPrivate(context, uri)) {
+            uri.lastPathSegment?.let { name ->
+                existing(context, name, shared = true)?.let { deleteRaw(context, it) }
+            }
+        }
+        return removed
+    }
+
+    /** Whether [uri] is a download file kept in this app's own storage. */
+    fun isPrivate(context: Context, uri: Uri): Boolean = uri.scheme == "file" && runCatching {
+        File(uri.path ?: return@runCatching false).parentFile?.canonicalPath ==
+            File(context.filesDir, "downloads").canonicalPath
+    }.getOrDefault(false)
+
+    /** The file name [uri] answers to, or null when it can't be read. */
+    fun displayName(context: Context, uri: Uri): String? = runCatching {
+        if (uri.scheme == "file") {
+            uri.lastPathSegment
+        } else {
+            context.contentResolver.query(
+                uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null,
+            )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+        }
+    }.getOrNull()
+
+    /** The audio MIME type the shared Music folder takes for [name], or null when it takes none. */
+    fun mimeTypeFor(name: String): String? = when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+        "m4a", "mp4", "aac" -> "audio/mp4"
+        "mp3" -> "audio/mpeg"
+        "flac" -> "audio/flac"
+        "ogg", "opus" -> "audio/ogg"
+        "wav" -> "audio/wav"
+        else -> null
+    }
+
+    /** A copy of [from] filed as [name] in the private or shared place, or null when it could not be made. */
+    fun copyTo(context: Context, from: Uri, name: String, mimeType: String, shared: Boolean): Uri? {
+        val pending = runCatching { reserveAndBegin(context, name, mimeType, shared) }
+            .onFailure { Log.w(TAG, "could not start a copy of $name: ${it.message}") }
+            .getOrNull() ?: return null
+        return try {
+            val input = context.contentResolver.openInputStream(from) ?: error("Could not read $from")
+            input.use { source -> pending.openStream().use { sink -> source.copyTo(sink) } }
+            pending.commit()
+        } catch (t: Throwable) {
+            Log.w(TAG, "copy of $name failed: ${t.message}")
+            pending.abort()
+            null
+        }
+    }
+
+    /** Puts a second copy of a private download in the shared Music folder. */
+    fun mirrorToShared(context: Context, uri: Uri): Boolean {
+        if (!isPrivate(context, uri)) return false
+        val name = uri.lastPathSegment ?: return false
+        val mime = mimeTypeFor(name) ?: return false
+        if (existing(context, name, shared = true) != null) return true
+        return copyTo(context, uri, name, mime, shared = true) != null
+    }
+
+    private fun deleteRaw(context: Context, uri: Uri): Boolean = runCatching {
         if (uri.scheme == "file") {
             uri.path?.let { path ->
                 val file = File(path)
@@ -399,9 +470,14 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
      *   made — a failure worth surfacing, since every one of them means the
      *   download cannot start rather than that it might not finish.
      */
-    fun begin(context: Context, name: String, mimeType: String): Pending {
-        requireFreeSpace(StatFs(freeSpacePath(context)).availableBytes, MIN_FREE_BYTES)
-        if (!AppSettings.exportDownloads.value) {
+    fun begin(
+        context: Context,
+        name: String,
+        mimeType: String,
+        shared: Boolean = AppSettings.exportDownloads.value,
+    ): Pending {
+        requireFreeSpace(StatFs(freeSpacePath(context, shared)).availableBytes, MIN_FREE_BYTES)
+        if (!shared) {
             val target = privateFile(context, name)
             val folder = target.parentFile ?: error("No download folder")
             if (!folder.exists() && !folder.mkdirs()) error("Could not create ${folder.path}")
@@ -530,8 +606,8 @@ internal fun nextAvailableName(name: String, taken: (String) -> Boolean): String
         return removed
     }
 
-    private fun freeSpacePath(context: Context): String =
-        if (AppSettings.exportDownloads.value) {
+    private fun freeSpacePath(context: Context, shared: Boolean = AppSettings.exportDownloads.value): String =
+        if (shared) {
             @Suppress("DEPRECATION")
             Environment.getExternalStorageDirectory().path
         } else {

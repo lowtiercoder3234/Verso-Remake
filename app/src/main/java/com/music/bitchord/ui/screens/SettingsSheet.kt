@@ -162,6 +162,8 @@ import com.music.bitchord.data.LocalMediaRepository
 import com.music.bitchord.data.NerdStats
 import com.music.bitchord.data.listentogether.ListenTogether
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.DownloadStorage
+import com.music.bitchord.download.DownloadLocations
 import com.music.bitchord.data.settings.OutputPcmMode
 import com.music.bitchord.data.settings.BitPerfectMode
 import com.music.bitchord.playback.AudioOutputStatus
@@ -315,7 +317,7 @@ fun SettingsScreen(
     val showCacheFolder by AppSettings.showCacheFolder.collectAsStateWithLifecycle()
     val downloadQuality by AppSettings.downloadQuality.collectAsStateWithLifecycle()
     val wifiOnlyDownloads by AppSettings.wifiOnlyDownloads.collectAsStateWithLifecycle()
-    val exportDownloads by AppSettings.exportDownloads.collectAsStateWithLifecycle()
+    val downloadStorage by AppSettings.downloadStorage.collectAsStateWithLifecycle()
     val syncDownloadedPlaylists by AppSettings.syncDownloadedPlaylists.collectAsStateWithLifecycle()
     val downloadLikedSongs by AppSettings.downloadLikedSongs.collectAsStateWithLifecycle()
     val stopOnTaskRemoved by AppSettings.stopOnTaskRemoved.collectAsStateWithLifecycle()
@@ -674,13 +676,24 @@ fun SettingsScreen(
                     badge = stringResource(R.string.blocking).takeIf { wifiOnlyDownloads && metered == true },
                 )
             }
-            val exportDownloadsTitle = stringResource(R.string.export_compatible_downloads)
-            row(exportDownloadsTitle, "music folder") {
-                SettingsSubRow(
-                    title = exportDownloadsTitle,
-                    checked = exportDownloads,
-                    onCheckedChange = AppSettings::setExportDownloads,
-                    subtitle = "Music/Verso".takeIf { exportDownloads },
+            val downloadStorageTitle = stringResource(R.string.download_storage)
+            row(downloadStorageTitle, "internal", "external", "both", "music folder", "uninstall") {
+                SettingsRow(
+                    icon = SfIcons.Storage,
+                    title = downloadStorageTitle,
+                    subtitle = downloadStorage.detail,
+                    value = downloadStorage.label,
+                    onClick = { onOpenChoice(SettingsChoiceKind.DOWNLOAD_STORAGE) },
+                )
+            }
+            val findDownloadsTitle = "Find downloads in Music/Verso"
+            row(findDownloadsTitle, "scan", "recover", "reinstall", "local") {
+                val scanContext = LocalContext.current
+                SettingsRow(
+                    icon = SfIcons.Download,
+                    title = findDownloadsTitle,
+                    subtitle = "Re-link files left in Music/Verso to the songs in your playlists, after a reinstall.",
+                    onClick = { DownloadLocations.scanAsync(scanContext) },
                 )
             }
             val syncPlaylistsTitle = stringResource(R.string.sync_downloaded_playlists)
@@ -3448,6 +3461,7 @@ enum class SettingsChoiceKind(@param:StringRes val title: Int) {
     AUDIO_QUALITY_WIFI(R.string.on_wifi),
     AUDIO_QUALITY_CELLULAR(R.string.on_mobile_data),
     DOWNLOAD_QUALITY(R.string.download_quality),
+    DOWNLOAD_STORAGE(R.string.download_storage),
     AUTOMIX_PERFORMANCE(R.string.automix_performance),
     BIT_PERFECT(R.string.bit_perfect_output),
     FONT(R.string.font),
@@ -3527,6 +3541,25 @@ fun SettingsChoicePage(
                     footer = stringResource(R.string.download_quality_dialog_subtitle),
                 ) { quality ->
                     AppSettings.setDownloadQuality(quality)
+                    onChosen()
+                }
+            }
+
+            SettingsChoiceKind.DOWNLOAD_STORAGE -> {
+                val selected by AppSettings.downloadStorage.collectAsStateWithLifecycle()
+                val storageContext = LocalContext.current
+                ChoiceGroup(
+                    options = DownloadStorage.entries,
+                    selected = selected,
+                    label = { it.label },
+                    detail = { it.detail },
+                    footer = "Changing this moves the downloads you already have. " +
+                        "Files in Music/Verso can be seen by other apps and are kept if Verso is uninstalled.",
+                ) { mode ->
+                    if (mode != selected) {
+                        AppSettings.setDownloadStorage(mode)
+                        DownloadLocations.moveAsync(storageContext, mode)
+                    }
                     onChosen()
                 }
             }

@@ -14,7 +14,7 @@ import org.json.JSONObject
 import kotlin.system.exitProcess
 
 // Settings and local playlists only. Account and cookie stores are left out.
-private val backedUp = listOf("bitchord_settings", "bitchord_local_playlists", "bitchord_offline_playlists")
+private val backedUp = listOf("bitchord_settings", "bitchord_local_playlists", "bitchord_offline_playlists", "verso_profile")
 
 private fun export(context: Context, uri: Uri) {
     val root = JSONObject()

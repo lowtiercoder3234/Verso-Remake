@@ -168,6 +168,8 @@ import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.data.scrobbling.LastFM
 import com.music.bitchord.data.scrobbling.ResonanceManager
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.settings.LocalProfile
+import com.music.bitchord.download.DownloadLocations
 import com.music.bitchord.data.settings.BitPerfectMode
 import com.music.bitchord.ui.AddonBlockedAlert
 import com.music.bitchord.data.settings.LibrarySort
@@ -734,6 +736,7 @@ private fun BitChordApp(
     var showAppLanguage by remember { mutableStateOf(false) }
     var showTranslationLanguage by remember { mutableStateOf(false) }
     var showAccountSelector by remember { mutableStateOf(false) }
+    var showProfileSheet by remember { mutableStateOf(false) }
     var showListenBrainzLogin by remember { mutableStateOf(false) }
     var showLastfmLogin by remember { mutableStateOf(false) }
     var showResonanceLogin by remember { mutableStateOf(false) }
@@ -1011,6 +1014,16 @@ private fun BitChordApp(
         }
     }
     val account by viewModel.account.collectAsStateWithLifecycle()
+    // Who the listener is without an account; see LocalProfile.
+    val localName by LocalProfile.name.collectAsStateWithLifecycle()
+    val localPhoto by LocalProfile.photo.collectAsStateWithLifecycle()
+    val localColor by LocalProfile.colorIndex.collectAsStateWithLifecycle()
+    // Files left in Music/Verso by an earlier install are re-linked to the songs
+    // in the on-device playlists, so they read as downloads and not as local music.
+    val profileContext = LocalContext.current
+    LaunchedEffect(Unit) {
+        if (AppSettings.writesShared()) DownloadLocations.adoptFromMusic(profileContext)
+    }
     val selectedChannelName by viewModel.selectedChannelName.collectAsStateWithLifecycle()
     val googleAccounts by viewModel.googleAccounts.collectAsStateWithLifecycle()
     val activeAccountId by viewModel.activeAccountId.collectAsStateWithLifecycle()
@@ -2482,7 +2495,7 @@ private fun BitChordApp(
         val blocked = songs.isNotEmpty() && !AppSettings.downloadsAllowedNow &&
             songs.none { Downloads.servableFromCache(it.videoId) }
         if (songs.isNotEmpty() && !blocked) {
-            val needsStorage = AppSettings.exportDownloads.value && DownloadStore.needsLegacyPermission() &&
+            val needsStorage = AppSettings.writesShared() && DownloadStore.needsLegacyPermission() &&
                 ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.WRITE_EXTERNAL_STORAGE,
@@ -3297,7 +3310,7 @@ private fun BitChordApp(
                             } else if (pageRoute == AppRoute.Replay) {
                                 ReplayScreen(
                                     state = replay,
-                                    holder = account?.name.orEmpty(),
+                                    holder = account?.name ?: localName,
                                     onPeriodChange = setReplayPeriod,
                                     onOpenStory = { replayStory = it },
                                     // A track tapped on a chart is one the user already
@@ -3768,7 +3781,7 @@ private fun BitChordApp(
                                     recentlyPlayedLoading = homeRecentlyPlayedLoading && !hideRecents,
                                     topPicks = topPicks,
                                     topPicksLoading = topPicksLoading,
-                                    listenerName = account?.name,
+                                    listenerName = account?.name ?: localName.takeIf { it.isNotBlank() },
                                     // Neither shelf is drawn without its callback.
                                     onTopPickClick = openTopPick.takeUnless { hideTopPicks },
                                     onMoodClick = playMood.takeUnless { hideHomeMoods },
@@ -4056,18 +4069,9 @@ private fun BitChordApp(
                                     onNewPlaylist = { creatingPlaylist = true },
                                     onImportSpotifyPlaylist = { showSpotifyImportDialog = true },
                                     onShowAll = { shelf -> navigator.push(AppRoute.LibraryShowAll(shelf)) },
-                                    replay = {
-                                        LibraryReplayEntry(
-                                            cards = replayCards,
-                                            loading = replay.loading,
-                                            holder = account?.name.orEmpty(),
-                                            memberSince = replay.memberSince,
-                                            onOpenReplay = { page ->
-                                                replayLandingPage = page
-                                                navigator.push(AppRoute.Replay)
-                                            },
-                                        )
-                                    },
+                                    // The listening experience has its own button in the top
+                                    // bar now, beside the profile, rather than leading the page.
+                                    replay = {},
                                     onSignIn = { webSession = WebSessionMode.SIGN_IN },
                                     onRetry = viewModel::loadLibrary,
                                     refreshing = MainViewModel.Feed.LIBRARY in refreshing,
@@ -4345,6 +4349,19 @@ private fun BitChordApp(
                                             tint = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
+                                    // The listening experience: Replay and the stats behind it.
+                                    IconButton(
+                                        onClick = {
+                                            replayLandingPage = ReplayStoryPage.INTRO
+                                            navigator.push(AppRoute.Replay)
+                                        },
+                                    ) {
+                                        Icon(
+                                            com.music.bitchord.ui.icons.SfIcons.BarChart,
+                                            contentDescription = "Listening experience",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
                                 }
                                 // Left of the account photo, and only on a Library
                                 // "Show all" grid — the same control the Downloads
@@ -4498,9 +4515,14 @@ private fun BitChordApp(
                                         if (signedIn) {
                                             viewModel.loadChannels()
                                             showAccountSelector = true
-                                        } else navigator.push(AppRoute.Settings)
+                                        } else showProfileSheet = true
                                     },
                                     onSwipeProfile = { forward -> viewModel.stepProfile(forward) },
+                                    localPhoto = localPhoto,
+                                    initial = localName.trim().firstOrNull()?.uppercaseChar()?.toString(),
+                                    tint = androidx.compose.ui.graphics.Color(
+                                        LocalProfile.COLORS[localColor.coerceIn(0, LocalProfile.COLORS.lastIndex)],
+                                    ),
                                 )
                             }
                         },
@@ -5309,7 +5331,7 @@ private fun BitChordApp(
                 ) {
                     ReplayShareSheet(
                         summary = summary,
-                        holder = account?.name.orEmpty(),
+                        holder = account?.name ?: localName,
                         memberSince = replay.memberSince,
                         page = replaySharePage,
                         onDismiss = { showReplayShare = false },
@@ -5422,6 +5444,17 @@ private fun BitChordApp(
                             type = BrowseType.ARTIST,
                         )
                     }
+                },
+            )
+        }
+
+        // ---- The on-device profile: name, photo and colour ----
+        if (showProfileSheet) {
+            com.music.bitchord.ui.components.ProfileSheet(
+                onDismiss = { showProfileSheet = false },
+                onOpenSettings = {
+                    showProfileSheet = false
+                    navigator.push(AppRoute.Settings)
                 },
             )
         }
@@ -5906,7 +5939,7 @@ private fun BitChordApp(
             OnboardingScreen(
                 signedIn = signedIn,
                 initialName = remember {
-                    ListenTogether.nickname().ifBlank { account?.name.orEmpty() }
+                    ListenTogether.nickname().ifBlank { account?.name ?: localName }
                 },
                 onNameChosen = ListenTogether::setNickname,
                 onSignIn = { webSession = WebSessionMode.SIGN_IN },
