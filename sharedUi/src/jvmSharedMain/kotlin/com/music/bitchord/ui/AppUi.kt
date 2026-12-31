@@ -28,6 +28,14 @@ interface AppUiHost {
     fun downloadedIds(): Set<String>
 
     /**
+     * How far along the download of [videoId] is, 0f to 1f, or null when it is
+     * not being downloaded. 0f covers both "waiting in the queue" and "length
+     * not known yet", which a row draws as a spinner rather than a ring.
+     */
+    @Composable
+    fun downloadProgress(videoId: String): Float? = null
+
+    /**
      * A release's motion cover, for Home's Top Picks — the same lookup the
      * album page makes. Null is the normal answer, and the only one where the
      * user has animated artwork off or the platform has no lookup.

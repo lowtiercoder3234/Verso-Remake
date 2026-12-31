@@ -39,9 +39,9 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
 
-/** Whether the Santa cap is worn: 1 December to 6 January. */
-fun isHolidaySeason(today: LocalDate = LocalDate.now()): Boolean =
-    today.month == Month.DECEMBER || (today.month == Month.JANUARY && today.dayOfMonth <= 6)
+/** Whether the Santa cap is worn. Verso keeps the Christmas theme off all year. */
+@Suppress("UNUSED_PARAMETER")
+fun isHolidaySeason(today: LocalDate = LocalDate.now()): Boolean = false
 
 /**
  * The cap's drawing space. Everything in [drawCap] is in these units, the

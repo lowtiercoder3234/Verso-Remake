@@ -1127,6 +1127,16 @@ private fun BitChordApp(
             browseId = playlist.browseId,
         )
     }
+    // Downloading a whole on-device playlist also records a download "release"
+    // with the same title, so the shelf would show the playlist twice. Hide that
+    // card when the playlist itself is on the shelf and holds every one of its
+    // tracks; the playlist page already plays what has been downloaded.
+    val shownDownloadedReleases = downloadedReleases.filterNot { release ->
+        release.playlist && localPlaylists.any { local ->
+            local.title == release.title &&
+                release.videoIds.all { id -> local.songs.any { it.videoId == id } }
+        }
+    }
     // What a browse id is recorded under in Downloads.collections, when it names
     // a release downloaded whole — see BrowseTarget.downloadId. A downloaded
     // playlist's own page and its card both carry the id under the
@@ -4065,7 +4075,7 @@ private fun BitChordApp(
                                     pullState = libraryPull,
                                     contentPadding = listPadding,
                                     links = libraryLinks(),
-                                    deviceItems = libraryDeviceItems(downloadedReleases) + localPlaylistItems,
+                                    deviceItems = libraryDeviceItems(shownDownloadedReleases) + localPlaylistItems,
                                 )
                             }
                         }

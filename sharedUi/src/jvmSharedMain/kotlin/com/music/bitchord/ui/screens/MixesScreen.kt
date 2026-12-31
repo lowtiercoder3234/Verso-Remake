@@ -121,10 +121,7 @@ fun MixesScreen(
             }
             // Every mix here is made from an account's listening; signed out
             // there is nothing to show but the way in.
-            if (!signedIn) {
-                item(key = "sign-in") { SignInBanner(onSignIn = onSignIn) }
-                return@LazyColumn
-            }
+            if (!signedIn) return@LazyColumn
             when (state) {
                 is UiState.Loading -> feedSkeleton()
                 is UiState.Error -> item(key = "error") {

@@ -31,6 +31,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import kotlinx.coroutines.delay
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -509,6 +510,9 @@ private fun SongRowContent(
     // has no match: shown, but not something a tap or a menu can act on.
     val matching = song.isMatchPending
     val unavailable = song.isMatchMissing
+    // Null unless this track is being downloaded right now. Not asked on the
+    // Downloads page itself (downloadedTint null), where every row is a download.
+    val downloadProgress = if (downloadedTint != null) AppUi.host.downloadProgress(song.videoId) else null
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -564,6 +568,39 @@ private fun SongRowContent(
                 if (searchPlayingStyle && isCurrent && isPlaying) {
                     SearchPlayingBars(Modifier.align(Alignment.Center))
                 }
+                // A download in flight: the cover dims and a ring with the
+                // download arrow shows how far along it is.
+                if (downloadProgress != null) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.55f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (downloadProgress > 0f) {
+                            CircularProgressIndicator(
+                                progress = { downloadProgress },
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 2.5.dp,
+                                color = Color.White,
+                                trackColor = Color.White.copy(alpha = 0.3f),
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(28.dp),
+                                strokeWidth = 2.5.dp,
+                                color = Color.White,
+                            )
+                        }
+                        Icon(
+                            Icons.Rounded.Download,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
             }
         }
         // A number is followed by the page gutter again, so the gap from the
@@ -599,9 +636,6 @@ private fun SongRowContent(
                 )
             }
         }
-        if (downloadedTint != null) {
-            DownloadedBadge(song.videoId, downloadedTint)
-        }
         if (selected) {
             Spacer(Modifier.width(8.dp))
             Icon(
@@ -636,6 +670,10 @@ private fun SongRowContent(
                     color = subtitleColor,
                 )
             }
+        }
+        // Downloaded: the mark sits between the duration and the ⋮.
+        if (downloadedTint != null && downloadProgress == null && !matching) {
+            DownloadedBadge(song.videoId, downloadedTint)
         }
         if (trailing != null && !matching && !unavailable) {
             Spacer(Modifier.width(4.dp))

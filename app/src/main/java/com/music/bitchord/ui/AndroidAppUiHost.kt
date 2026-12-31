@@ -1,7 +1,9 @@
 package com.music.bitchord.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.data.AppleCatalogue
 import com.music.bitchord.data.YtMusicRepository
@@ -9,6 +11,7 @@ import com.music.bitchord.data.canvas.AppleArtistArtRepository
 import com.music.bitchord.data.canvas.CanvasArtwork
 import com.music.bitchord.data.canvas.CanvasRepository
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.download.DownloadState
 import com.music.bitchord.download.Downloads
 
 /** The shared pages' settings and downloads, answered from the phone's own stores. */
@@ -21,6 +24,24 @@ object AndroidAppUiHost : AppUiHost {
     override fun downloadedIds(): Set<String> {
         val saved by Downloads.saved.collectAsStateWithLifecycle()
         return saved.keys
+    }
+
+    // Derived per track, so a progress tick recomposes only the row whose
+    // download moved rather than every row on the page.
+    @Composable
+    override fun downloadProgress(videoId: String): Float? {
+        val active = Downloads.active.collectAsStateWithLifecycle()
+        val progress = remember(videoId) {
+            derivedStateOf {
+                when (val state = active.value[videoId]) {
+                    null -> null
+                    DownloadState.Queued -> 0f
+                    is DownloadState.Running -> state.fraction.coerceIn(0f, 1f)
+                    is DownloadState.Failed -> null
+                }
+            }
+        }
+        return progress.value
     }
 
     override suspend fun releaseMotion(album: String, artist: String): CanvasArtwork? {
